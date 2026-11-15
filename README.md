@@ -1,7 +1,7 @@
 # OpenSWIV3D
 
 OpenSWIV3D is an unofficial native reimplementation of the DOS version of
-SWIV 3D. Version 0.1.0-alpha.6 is a Windows x64 testing build. It loads the
+SWIV 3D. Version 0.1.0-alpha.7 is a Windows x64 testing build. It loads the
 game files from your own original installation.
 
 The prepared public alpha includes source and Windows x64 archives. See

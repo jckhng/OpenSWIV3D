@@ -2,6 +2,20 @@
 
 Reviewed on 15 November 2026 for OpenSWIV3D 0.1.0-alpha.6.
 
+## Alpha.7 follow-up
+
+The alpha.7 candidate incorporates private frontend/mission handler extraction
+and typed controller defaults, with additional synthetic regressions. Its
+packaging checks cover independent source builds, explicit archive allowlists,
+embedded local paths, declared license files and corresponding decoder source.
+
+Packaged headless checks cover normal starting inventory, save/reload, a
+declared compatible later-mission Continue checkpoint and death/retry. Earned
+normal-inventory mission clearance is pending a successful gameplay recording.
+Physical input and clean-Windows checks retain their documented scope.
+
+The sections below record the alpha.6 source and license review.
+
 ## Privacy scope
 
 The review covers the tracked source, all reachable Git commit/tag/tree/blob
