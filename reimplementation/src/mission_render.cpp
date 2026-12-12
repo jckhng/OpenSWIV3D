@@ -1,5 +1,11 @@
 #include "mission_render.hpp"
 #include "ground_effects.hpp"
+#include "overlay_surface.hpp"
+#include "visibility.hpp"
+#include "terrain_sampling.hpp"
+#include "effects_render.hpp"
+#include "combat_lighting.hpp"
+#include "asset_pack_render.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,10 +19,7 @@ constexpr double pi = 3.14159265358979323846;
 constexpr int angle_mask = 511;
 constexpr int map_mask = 511;
 constexpr int near_depth = 100;
-constexpr int far_depth = 2000;
 constexpr int projection_bias = 25;
-constexpr int screen_center_x = 159;
-constexpr int screen_center_y = 199;
 constexpr int screen_max_y = 399;
 constexpr int screen_min_y = -1;
 constexpr int screen_max_x = 319;
@@ -64,8 +67,9 @@ int dot(IntVector a, IntVector b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
+using WorldPolygon = std::array<std::int32_t, 26>;
 struct Point {
-    int x = 0, y = 0, shade = 0, texture = 0, depth = 0;
+    int x = 0, y = 0, shade = 0, texture = 0, depth = 0, light = 0;
     bool visible = false;
 };
 
@@ -86,29 +90,95 @@ struct Column {
     int top = screen_max_y;
     int cursor = screen_max_y + 1;
     int previous_y = 99999;
-    int u = 0, v = 0, shade = 99999, texture = 0;
+    int u = 0, v = 0, shade = 99999, texture = 0, depth = 0;
+    std::array<int, 4> perspective{};
+    int light = 0;
     bool rising = false;
     std::vector<std::pair<int, int>> clips;
 };
 
 class Renderer {
 public:
-    Renderer(const MissionState& state, const FrontendState& request,
-             const std::vector<std::uint8_t>& bytes, const std::map<std::uint32_t, Resource>& directory,
-             const std::function<int(int, int)>& height, const Archive* globals, Camera* retained, RenderTiming timing,
-             const std::function<int(int, int)>& surface_height)
-        : state_(state), request_(request), bytes_(bytes), directory_(directory), height_(height),
-          surface_height_(surface_height ? surface_height : height) {
+    Renderer(const MissionState& state, const FrontendState& request, const std::vector<std::uint8_t>& bytes,
+             const std::map<std::uint32_t, Resource>& directory, const std::function<int(int, int)>& height,
+             const Archive* globals, Camera* retained, RenderTiming timing,
+             const std::function<int(int, int)>& surface_height, std::shared_ptr<const RasterAssets> assets,
+             const CombatEffects* effects, const CombatLighting* lighting)
+        : effects_(effects), state_(state), request_(request), bytes_(bytes), directory_(directory),
+          height_(height), surface_height_(surface_height ? surface_height : height) {
+        if (timing.scenery != SceneryQuality::original && timing.scenery != SceneryQuality::low &&
+            timing.scenery != SceneryQuality::high) {
+            throw std::runtime_error("Invalid scenery quality");
+        }
+        scenery_ = timing.scenery;
+        if (scenery_ != SceneryQuality::original && timing.output != RenderOutput::feedback) {
+            pack_ = timing.asset_pack ? timing.asset_pack : AssetPack::trees();
+            if (!assets || !assets->pack_applied) {
+                auto base = assets ? assets : make_raster_assets(bytes, directory, globals);
+                std::array<std::uint8_t, palette_bytes> palette{};
+                std::copy_n(bytes.begin() + directory.at(11003).offset, palette.size(), palette.begin());
+                assets = make_pack_assets(*base, *pack_, request.level_file, palette);
+            }
+            visibility_assets_ = assets;
+        }
+        validate_presentation_options(timing.presentation);
+        presentation_ = timing.presentation;
+        output_ = timing.output;
+        effect_quality_ = timing.combat_effects;
+        effect_interpolation_ = timing.interpolation;
+        fog_ = timing.fog;
+        if (timing.depth != DepthOutput::none && timing.depth != DepthOutput::world) {
+            throw std::runtime_error("Invalid world depth output");
+        }
+        depth_enabled_ = fog_ == DistanceFog::on || timing.depth == DepthOutput::world ||
+                         effect_quality_ != CombatEffectQuality::original;
+        if (fog_ != DistanceFog::off && fog_ != DistanceFog::on) {
+            throw std::runtime_error("Invalid distance fog");
+        }
+        fog_range_ = fog_range(timing.draw_distance);
+        if ((fog_ == DistanceFog::on || effect_quality_ != CombatEffectQuality::original ||
+             timing.lighting != LightingQuality::off) &&
+            output_ != RenderOutput::feedback) {
+            if (!assets) {
+                assets = make_raster_assets(bytes, directory, globals);
+            }
+            visibility_assets_ = assets;
+        }
+        frame_.size = render_size(timing.resolution);
+        if (output_ == RenderOutput::commands) {
+            if (!assets) { assets = make_raster_assets(bytes,directory,globals); }
+            frame_.raster = std::make_shared<RasterScene>(
+                frame_.size, std::move(assets),
+                depth_enabled_ ? RasterDepthMode::camera : RasterDepthMode::none,
+                lighting && !lighting->lights().empty() && timing.lighting != LightingQuality::off
+                    ? RasterLightMode::warm
+                    : RasterLightMode::none);
+        }
+        frame_width_ = frame_.size.width;
+        frame_height_ = frame_.size.height;
+        const auto limits = draw_limits(timing.draw_distance);
+        far_depth_ = limits.depth;
+        object_radius_ = limits.object_radius;
+        legacy_raster_ = timing.resolution == RenderResolution::original;
+        columns_.resize(frame_width_ + 1);
         const int size = std::clamp(timing.screen_size,0,255) + 64;
-        screen_min_x = 159 - size / 2;
-        screen_max_x = 319 - screen_min_x;
-        screen_min_y = 199 - size * 160 / 256 - 1;
-        screen_max_y = 399 - (screen_min_y + 1);
-        projection_width_ = screen_max_x - screen_min_x;
+        screen_center_x = frame_width_ / 2 - 1;
+        screen_center_y = frame_height_ / 2 - 1;
+        screen_min_x = (159 - size / 2) * frame_width_ / static_cast<int>(image_width);
+        screen_max_x = frame_width_ - 1 - screen_min_x;
+        screen_min_y = (199 - size * 160 / 256) * frame_height_ / static_cast<int>(image_height) - 1;
+        screen_max_y = frame_height_ - 1 - (screen_min_y + 1);
+        projection_width_ = (screen_max_x - screen_min_x) * artwork_width(frame_.size) / frame_width_;
+        projection_height_ = legacy_raster_ ? projection_width_ * 5 / 3 : projection_width_;
         for (auto& column : columns_) { column.top = screen_max_y; column.cursor = screen_max_y + 1; }
         detail_ = timing.detail;
-        if (globals != nullptr) {
+        if (globals != nullptr && output_ == RenderOutput::pixels) {
             flame_ = globals->load(504);
+            if (pack_ && visibility_assets_) {
+                const auto& packed = *visibility_assets_;
+                flame_.assign(packed.extra.begin() + packed.flame,
+                              packed.extra.begin() + packed.flame + packed.flame_size);
+            }
             sprites_ = globals->load(505);
             hud_ = globals->load(506);
         }
@@ -119,7 +189,16 @@ public:
             water_x_[i] = shift(sine(clock * 9 + i * 8),6);
             water_y_[i] = shift(sine(clock * 7 + i * 8),6);
         }
-        frame_.pixels.resize(image_width * image_height);
+        if (frame_.raster) {
+            frame_.raster->water_x = water_x_; frame_.raster->water_y = water_y_;
+            frame_.raster->water = (request.water & 1) != 0;
+        }
+        if (output_ == RenderOutput::pixels) {
+            frame_.pixels.resize(frame_width_ * frame_height_);
+            if (depth_enabled_) {
+                frame_.depth.resize(frame_.pixels.size());
+            }
+        }
         const auto palette = directory_.at(11003).offset;
         std::copy_n(bytes_.begin() + palette, palette_bytes, frame_.palette.begin());
         const auto& player = *std::find_if(state.entities.begin(), state.entities.end(), [&](const EntityState& entity) {
@@ -154,43 +233,83 @@ public:
         float tilt = -w[15] * (1.0f / 75.0f);
         if (retained != nullptr) {
             if (timing.frames_per_second < 4) { throw std::runtime_error("Camera frame rate must be at least four"); }
-            if (retained->followed == player.slot) {
-                constexpr float half_world = 20000.0f, world_size = 32768.0f;
-                const float gain = 1.0f / (timing.frames_per_second / 4);
-                const std::array<float, 3> ideal_at{at.x, at.y, at.z}, ideal_position{position.x, position.y, position.z};
-                for (std::size_t i = 0; i < 3; ++i) {
-                    if (i != 1) {
-                        while (retained->target[i] - ideal_at[i] > half_world) { retained->target[i] -= world_size; }
-                        while (retained->target[i] - ideal_at[i] < -half_world) { retained->target[i] += world_size; }
-                        while (retained->position[i] - ideal_position[i] > half_world) { retained->position[i] -= world_size; }
-                        while (retained->position[i] - ideal_position[i] < -half_world) { retained->position[i] += world_size; }
+            constexpr float half_world = 20000.0f, world_size = 32768.0f;
+            if (timing.pass == RenderPass::commit) {
+                if (retained->followed == player.slot) {
+                    const float gain = 1.0f / (timing.frames_per_second / 4);
+                    const std::array<float, 3> ideal_at{at.x, at.y, at.z}, ideal_position{position.x, position.y, position.z};
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        if (i != 1) {
+                            while (retained->target[i] - ideal_at[i] > half_world) { retained->target[i] -= world_size; }
+                            while (retained->target[i] - ideal_at[i] < -half_world) { retained->target[i] += world_size; }
+                            while (retained->position[i] - ideal_position[i] > half_world) { retained->position[i] -= world_size; }
+                            while (retained->position[i] - ideal_position[i] < -half_world) { retained->position[i] += world_size; }
+                        }
+                        retained->target[i] = static_cast<float>(retained->target[i] + (static_cast<double>(ideal_at[i]) - retained->target[i]) * gain);
+                        if (!retained->hold_position) {
+                            retained->position[i] = static_cast<float>(retained->position[i] + (static_cast<double>(ideal_position[i]) - retained->position[i]) * gain);
+                        }
                     }
-                    retained->target[i] = static_cast<float>(retained->target[i] + (static_cast<double>(ideal_at[i]) - retained->target[i]) * gain);
-                    if (!retained->hold_position) {
-                        retained->position[i] = static_cast<float>(retained->position[i] + (static_cast<double>(ideal_position[i]) - retained->position[i]) * gain);
+                    if (retained->hold_position) {
+                        constexpr float hold_range_squared = 3500000.0f;
+                        const float dx = retained->position[0] - retained->target[0], dz = retained->position[2] - retained->target[2];
+                        if (dx * dx + dz * dz > hold_range_squared) { retained->hold_position = false; }
                     }
+                    retained->tilt = static_cast<float>(retained->tilt + (static_cast<double>(tilt) - retained->tilt) / timing.frames_per_second);
+                } else {
+                    retained->followed = player.slot;
+                    retained->target = {at.x, at.y, at.z};
+                    retained->position = {position.x, position.y, position.z};
+                    retained->tilt = tilt;
                 }
-                if (retained->hold_position) {
-                    constexpr float hold_range_squared = 3500000.0f;
-                    const float dx = retained->position[0] - retained->target[0], dz = retained->position[2] - retained->target[2];
-                    if (dx * dx + dz * dz > hold_range_squared) { retained->hold_position = false; }
-                }
-                retained->tilt = static_cast<float>(retained->tilt + (static_cast<double>(tilt) - retained->tilt) / timing.frames_per_second);
+                retained->tilt = std::clamp(retained->tilt, -0.5f, 0.5f);
             } else {
-                retained->followed = player.slot;
-                retained->target = {at.x, at.y, at.z};
-                retained->position = {position.x, position.y, position.z};
-                retained->tilt = tilt;
+                // Keep interpolated cameras in the actors' wrapped world origin.
+                const std::array<float,3> ideal_at{at.x,at.y,at.z};
+                for (unsigned axis : {0U,2U}) {
+                    while (retained->target[axis] - ideal_at[axis] > half_world) {
+                        retained->target[axis] -= world_size;
+                        retained->position[axis] -= world_size;
+                    }
+                    while (retained->target[axis] - ideal_at[axis] < -half_world) {
+                        retained->target[axis] += world_size;
+                        retained->position[axis] += world_size;
+                    }
+                }
             }
-            retained->tilt = std::clamp(retained->tilt, -0.5f, 0.5f);
             at = {retained->target[0], retained->target[1], retained->target[2]};
             position = {retained->position[0], retained->position[1], retained->position[2]};
             tilt = retained->tilt;
+        }
+        if (presentation_.camera_motion != full_presentation_intensity) {
+            const float amount =
+                presentation_.camera_motion / static_cast<float>(full_presentation_intensity);
+            tilt *= amount;
+            if (!retained_->hold_position) {
+                const Vector steady{at.x - shift(sine(view_yaw) * horizontal, 8),
+                                    at.y + shift(camera_distance * sine(camera_pitch), 8),
+                                    at.z - shift(cosine(view_yaw) * horizontal, 8)};
+                position = {steady.x + (position.x - steady.x) * amount,
+                            steady.y + (position.y - steady.y) * amount,
+                            steady.z + (position.z - steady.z) * amount};
+                float clearance = 0;
+                const int x = static_cast<int>(position.x * 256), z = static_cast<int>(position.z * 256);
+                for (auto offset : {MapPoint{0, 0}, MapPoint{30000, 0}, MapPoint{-30000, 0},
+                                    MapPoint{0, 30000}, MapPoint{0, -30000}}) {
+                    const int terrain = height_(x + offset.x, z + offset.z);
+                    const auto raised = static_cast<float>(
+                        effect_height(shift(x + offset.x, 8), shift(terrain, 8), shift(z + offset.z, 8)));
+                    clearance = std::max(clearance, std::max(terrain / 256.0f, raised));
+                }
+                position.y = std::max(position.y, clearance + 120.0f);
+            }
         }
         frame_.camera_position = {position.x, position.y, position.z};
         frame_.camera_target = {at.x, at.y, at.z};
         frame_.camera_tilt = tilt;
         camera_ = {static_cast<int>(position.x), static_cast<int>(position.y), static_cast<int>(position.z)};
+        lighting_ = LightField(lighting, timing.lighting, timing.interpolation, presentation_.flashes,
+                               {static_cast<int>(at.x), static_cast<int>(at.y), static_cast<int>(at.z)});
         forward_ = unit({at.x - position.x, at.y - position.y, at.z - position.z});
         auto right = unit(cross({0, 1, 0}, forward_));
         right.y = tilt;
@@ -199,7 +318,7 @@ public:
         forward_ = unit(forward_);
         right = unit(cross(up, forward_));
         right_ = scaled(right, projection_width_);
-        up_ = scaled(up, projection_width_ * 5 / 3);
+        up_ = scaled(up, projection_height_);
         direction_ = scaled(forward_, 256);
         const auto sound_right = scaled(right, 256);
         frame_.sound_right = {sound_right.x, sound_right.y, sound_right.z};
@@ -210,17 +329,75 @@ public:
     }
 
     MissionFrame render() {
-        terrain();
+        if (output_ != RenderOutput::feedback) { terrain(); }
         frame_.terrain_pixels = frame_.pixels;
         objects();
+        apply_fog();
+        if (effects_ && effect_quality_ != CombatEffectQuality::original &&
+            output_ != RenderOutput::feedback) {
+            EffectsView view;
+            view.clip = {screen_min_x, screen_min_y + 1, screen_max_x - screen_min_x + 1,
+                         screen_max_y - screen_min_y - 1};
+            view.projection_width = projection_width_;
+            view.projection_height = projection_height_;
+            view.far_depth = far_depth_;
+            view.quality = effect_quality_;
+            view.interpolation = effect_interpolation_;
+            view.flashes = presentation_.flashes;
+            view.fog = fog_;
+            draw_combat_effects(frame_, *effects_, view, *visibility_assets_);
+        }
         target_marker(target_, retained_->lock, 0);
         target_marker(objective_, retained_->objective, 16);
         std::copy(retained_->lock.begin(), retained_->lock.end(), frame_.target_markers.begin());
         std::copy(retained_->objective.begin(), retained_->objective.end(), frame_.target_markers.begin() + 3);
+        if (frame_.raster) { frame_.raster->finish(); }
         return frame_;
     }
 
 private:
+    void put_depth(int x, int y, int depth) {
+        if (frame_.depth.empty()) {
+            return;
+        }
+        const auto offset = static_cast<std::size_t>(y) * frame_width_ + x;
+        if (offset < frame_.depth.size()) {
+            frame_.depth[offset] = static_cast<std::uint16_t>(std::clamp(shift(depth, 8), 1, 65535));
+        }
+    }
+    void apply_fog() {
+        if (fog_ == DistanceFog::off || output_ == RenderOutput::feedback) {
+            return;
+        }
+        if (frame_.raster) {
+            RasterSpan span;
+            span.width = frame_width_;
+            span.height = frame_height_;
+            span.operation = RasterOp::fog;
+            span.table = -visibility_assets_->fog - 1;
+            span.shade = fog_range_.start;
+            span.auxiliary = fog_range_.end;
+            frame_.raster->append(span);
+            return;
+        }
+        const auto& table = visibility_assets_->extra;
+        for (int y = 0; y < frame_height_; ++y) {
+            for (int x = 0; x < frame_width_; ++x) {
+                const auto offset = static_cast<std::size_t>(y) * frame_width_ + x;
+                const int level = fog_level(frame_.depth[offset], fog_range_, x, y);
+                frame_.pixels[offset] = table[visibility_assets_->fog + level * 256 + frame_.pixels[offset]];
+            }
+        }
+    }
+    static RasterSpan raster_column(RasterOp operation,int x,int y,int count,RasterDirection direction = RasterDirection::down) {
+        const bool reverse = direction == RasterDirection::up;
+        RasterSpan span;
+        span.x = x; span.y = reverse ? y - count + 1 : y; span.height = count;
+        span.operation = operation;
+        if (reverse) { span.flags = raster_reverse_rows; }
+        return span;
+    }
+
 
     int effect_height(int x, int y, int z) const {
         int shade = 0, texture = 0;
@@ -234,17 +411,27 @@ private:
         marker[2] += (marker[2] < ideal[2]) - (marker[2] > ideal[2]);
         marker[0] += shift(ideal[0] - marker[0], 1);
         marker[1] += shift(ideal[1] - marker[1], 1);
-        if (hud_.empty()) { return; }
+        if (output_ == RenderOutput::feedback) { return; }
+        const auto assets = frame_.raster ? frame_.raster->assets() : nullptr;
+        if (hud_.empty() && (!assets || assets->hud_size == 0)) { return; }
+        OverlaySurface surface(
+            frame_.pixels, frame_.size, frame_.raster.get(),
+            {presentation_.hud_scale, marker[0], marker[1], 0, 0, OverlayLayout::anchored});
         constexpr int width = 28, height = 40, frame_stride = 1160;
         const int top = marker[1] - height / 2;
         if (top < 0) { return; } // Preserve out_target_id's top-edge clipping.
         for (int column = 0; column < width; ++column) {
             const int x = marker[0] - width / 2 + column;
-            if (x <= 0 || x > screen_max_x) { continue; }
-            for (int row = 0; row < height && top + row < screen_max_y - 1; ++row) {
-                const auto code = hud_.at((marker[2] + first_frame) * frame_stride + column * height + row);
-                auto& pixel = frame_.pixels[(top + row) * image_width + x];
-                pixel = bytes_.at(directory_.at(109).offset + code * 256 + pixel);
+            if (x <= 0 || x > screen_max_x * static_cast<int>(image_width) / frame_width_) { continue; }
+            for (int row = 0; row < height && top + row < (screen_max_y - 1) * static_cast<int>(image_height) / frame_height_; ++row) {
+                const auto offset = (marker[2] + first_frame) * frame_stride + column * height + row;
+                const auto code = assets ? assets->extra.at(assets->hud + offset) : hud_.at(offset);
+                if (frame_.raster) { surface.indexed_lookup(x,top + row,code,static_cast<int>(directory_.at(109).offset)); }
+                else {
+                    surface.transform(x, top + row, [&](std::uint8_t background) {
+                        return bytes_.at(directory_.at(109).offset + code * 256 + background);
+                    });
+                }
             }
         }
     }
@@ -285,7 +472,10 @@ private:
             const auto reciprocal = 65535 / root;
             const auto light = shift(shift(nx * reciprocal, 8) * -147 + shift(64 * reciprocal, 8) * 147 +
                                      shift(nz * reciprocal, 8) * 147, 9);
-            retained.shade = std::max(light, 0) + 30 + state_.lighting[(map.z & 63) * 64 + (map.x & 63)];
+            retained.shade =
+                std::max(light, 0) + 30 +
+                static_cast<int>(std::int64_t{state_.lighting[(map.z & 63) * 64 + (map.x & 63)]} *
+                                 presentation_.flashes / full_presentation_intensity);
             retained.texture = texture;
         }
         if ((request_.water & 1) != 0 && (texture & 224) == 0) {
@@ -299,8 +489,16 @@ private:
                 retained.texture = 0;
             }
         }
-        if (detailed) { apply_ground_effects(state_.ground_effects,map.x * 64,map.z * 64,h,retained.shade,retained.texture); }
-        else { h = effect_height(map.x * 64,h,map.z * 64); }
+        if (detailed) {
+            const int before = retained.shade;
+            apply_ground_effects(state_.ground_effects, map.x * 64, map.z * 64, h, retained.shade,
+                                 retained.texture);
+            retained.shade =
+                static_cast<int>(before + (std::int64_t{retained.shade} - before) * presentation_.flashes /
+                                              full_presentation_intensity);
+        } else {
+            h = effect_height(map.x * 64, h, map.z * 64);
+        }
         const IntVector relative{map.x * 64 - camera_.x, h - camera_.y, map.z * 64 - camera_.z};
         retained.depth = shift(dot(relative, direction_), 8) + projection_bias;
         if (retained.y < screen_max_y) {
@@ -311,9 +509,12 @@ private:
             retained.y = screen_center_y - dot(relative, up_) / retained.depth;
         }
         if (detailed) {
-            retained.shade = std::clamp(std::min(retained.shade, shift(2000 - retained.depth, 2)), 15, 110);
+            retained.shade = std::clamp(std::min(retained.shade, shift(static_cast<int>(std::int64_t(far_depth_ - retained.depth) * original_draw_depth / far_depth_), 2)), 15, 110);
         }
-        retained.visible = retained.x >= screen_min_x && retained.x <= screen_max_x && retained.depth > near_depth && retained.depth < far_depth;
+        if (detailed) {
+            retained.light = lighting_.sample(map.x * 64, h, map.z * 64);
+        }
+        retained.visible = retained.x >= screen_min_x && retained.x <= screen_max_x && retained.depth > near_depth && retained.depth < far_depth_;
         return retained;
     }
 
@@ -408,7 +609,19 @@ private:
         }
     }
 
+    std::pair<int, int> texture(int slot) const {
+        if (pack_) {
+            const auto found = visibility_assets_->pack_textures.find(static_cast<unsigned>(slot));
+            if (found != visibility_assets_->pack_textures.end()) {
+                return found->second;
+            }
+        }
+        return {static_cast<int>(state_.textures.at(slot)), static_cast<int>(state_.filters.at(slot))};
+    }
     std::uint8_t texel(std::size_t offset) const {
+        if (offset >= bytes_.size() && visibility_assets_) {
+            return visibility_assets_->level.at(offset);
+        }
         const auto water = directory_.at(12000).offset + 0x8100;
         if ((request_.water & 1) == 0 || offset < water || offset >= water + 4096) { return bytes_.at(offset); }
         const auto index = offset - water;
@@ -416,8 +629,15 @@ private:
         return bytes_.at(water + 4096 + ((y + water_y_[x]) & 63) * 64 + ((x + water_x_[y]) & 63));
     }
 
-    void pixel(int x, int y, int u, int v, int shade, int texture) {
-        if (x < 0 || x >= static_cast<int>(image_width) || y < 0 || y >= static_cast<int>(image_height)) {
+    std::uint8_t lit_pixel(std::uint8_t colour, int light) const {
+        const auto level = light_level(light);
+        if (level == 0 || !visibility_assets_) {
+            return colour;
+        }
+        return visibility_assets_->extra.at(visibility_assets_->lighting + level * 256 + colour);
+    }
+    void pixel(int x, int y, int u, int v, int shade, int texture, int light = 0) {
+        if (x < 0 || x >= static_cast<int>(frame_width_) || y < 0 || y >= static_cast<int>(frame_height_)) {
             return;
         }
         const auto& bank = directory_.at(12000);
@@ -432,7 +652,8 @@ private:
             throw std::runtime_error("Terrain shade outside filter bank at tick " + std::to_string(state_.tick) +
                                      ": " + std::to_string(filter_index));
         }
-        frame_.pixels[y * image_width + x] = bytes_.at(bank.offset + static_cast<std::size_t>(filter_offset));
+        frame_.pixels[y * frame_width_ + x] =
+            lit_pixel(bytes_.at(bank.offset + static_cast<std::size_t>(filter_offset)), light);
     }
 
     void draw_strip(Scanline line) {
@@ -451,11 +672,25 @@ private:
             point = project(map, true, point);
             point.x = std::max(point.x, old.x);
             const auto width = point.x - old.x;
+            const int perspective_width = std::max(1, width + clipped), perspective_left = old.x - clipped;
+            const auto perspective_vertex = [&](MapPoint at, const Point& projected) {
+                const int q = terrain_reciprocal_scale / std::max(projected.depth, near_depth);
+                const int anchor_x = terrain_quotient(camera_.x, 128) * 256,
+                          anchor_z = terrain_quotient(camera_.z, 128) * 256;
+                return std::array<int, 4>{(at.x * 128 - anchor_x) * q, (at.z * 128 - anchor_z) * q,
+                                          projected.texture * 8 * q, q};
+            };
+            const bool perspective = !legacy_raster_ && !low_detail;
+            const auto p0 = perspective ? perspective_vertex(old_map, old) : std::array<int, 4>{};
+            const auto p1 = perspective ? perspective_vertex(map, point) : std::array<int, 4>{};
             int y = old.y * 256;
+            const int depth_step = (point.depth - old.depth) * depth_scale / std::max(1, width + clipped);
+            int projected_depth = old.depth * depth_scale + depth_step * clipped;
             int u = old_map.x * 2048;
             int v = old_map.z * 2048;
             int texture = old.texture * (low_detail ? 65536 : 16384);
             int shade = old.shade * 65536;
+            int light = old.light * 65536, dl = 0;
             if (width + clipped > 1) {
                 const auto divisor = 65535 / (width + clipped);
                 dy = shift(static_cast<std::int64_t>(point.y - old.y) * divisor, 8);
@@ -465,12 +700,14 @@ private:
                 }
                 dt = shift(static_cast<std::int64_t>(point.texture - old.texture) * divisor, low_detail ? 0 : 2);
                 ds = (point.shade - old.shade) * divisor;
+                dl = (point.light - old.light) * divisor;
                 if (clipped > 0) {
                     y += dy * clipped;
                     u += du * clipped;
                     v += dv * clipped;
                     texture += dt * clipped;
                     shade += ds * clipped;
+                    light += dl * clipped;
                     clipped = 0;
                 }
             }
@@ -480,8 +717,19 @@ private:
                     throw std::runtime_error("Terrain column outside viewport");
                 }
                 auto& c = columns_[column];
+                std::array<int, 4> current_perspective{};
+                if (perspective) {
+                    for (unsigned i = 0; i < current_perspective.size(); ++i) {
+                        current_perspective[i] =
+                            static_cast<int>(p0[i] + (std::int64_t{p1[i]} - p0[i]) *
+                                                         (column - perspective_left) / perspective_width);
+                    }
+                }
+                const int new_depth = std::max(depth_scale, projected_depth);
+                const int old_depth = c.depth > 0 ? c.depth : new_depth;
                 const int new_texture = shift(texture, low_detail ? 8 : 11);
                 const int new_shade = shift(shade + ds, low_detail ? 9 : 8);
+                const int new_light = shift(light + dl, 8);
                 const int new_y = shift(y, 8);
                 const int top = std::max(new_y, screen_min_y);
                 if (c.top < new_y) {
@@ -504,10 +752,24 @@ private:
                         return shift(static_cast<std::int64_t>(difference * 2) * (2147483647 / distance), 32) + (difference < 0 ? 1 : 0);
                     };
                     const bool downward = count != 1 && old_top != c.previous_y;
+                    const auto earlier = c.perspective[3] > 0 ? c.perspective : current_perspective;
+                    auto projection = downward ? current_perspective : earlier;
+                    std::array<int, 4> projection_step{};
+                    if (perspective && distance > 0 && distance <= 4000) {
+                        for (unsigned i = 0; i < projection_step.size(); ++i) {
+                            const auto delta = downward ? std::int64_t{earlier[i]} - current_perspective[i]
+                                                        : std::int64_t{current_perspective[i]} - earlier[i];
+                            projection_step[i] = static_cast<int>(delta / distance);
+                        }
+                    }
                     const int iu = slope(downward ? c.u - u : u - c.u);
                     const int iv = slope(downward ? c.v - v : v - c.v);
                     const int it = slope(downward ? c.texture - new_texture : new_texture - c.texture);
                     const int is = slope(downward ? c.shade - new_shade : new_shade - c.shade);
+                    const int iz = slope(downward ? old_depth - new_depth : new_depth - old_depth);
+                    const int il = slope(downward ? c.light - new_light : new_light - c.light);
+                    int glow = downward ? new_light : c.light;
+                    int depth = downward ? new_depth : old_depth;
                     std::uint32_t combined = (static_cast<std::uint32_t>(downward ? new_texture : c.texture) << 12) |
                                              (static_cast<unsigned>(downward ? u : c.u) & 4095);
                     const auto delta = (static_cast<std::uint32_t>(it) << 12) | (static_cast<unsigned>(iu) & 4095);
@@ -516,31 +778,82 @@ private:
                     auto low_texture = downward ? new_texture : c.texture;
                     auto cursor = downward ? c.cursor - count : c.cursor - 1;
                     // The original strip loop keeps its run counter in CL.
-                    const int run = count == 256 ? 256 : count & 255;
-                    for (int i = 0; i < run; ++i) {
-                        if (low_detail) {
-                            const auto sample = (intensity & 0xff00) | (shift(low_texture,8) & 255);
-                            if (cursor >= 0 && cursor < static_cast<int>(image_height)) {
-                                frame_.pixels[cursor * image_width + column] = bytes_.at(directory_.at(106).offset + sample);
+                    const int run = legacy_raster_ ? (count == 256 ? 256 : count & 255) : count;
+                    if (frame_.raster) {
+                        auto span = raster_column(low_detail ? RasterOp::terrain_flat : RasterOp::terrain,column,cursor,run,downward ? RasterDirection::down : RasterDirection::up);
+                        span.source = static_cast<int>(directory_.at(low_detail ? 106 : 12000).offset);
+                        span.table = span.source + 256;
+                        span.u = low_detail ? low_texture : static_cast<std::int32_t>(combined);
+                        span.v = vertical; span.shade = intensity;
+                        span.du = low_detail ? it : static_cast<std::int32_t>(delta);
+                        span.dv = iv; span.ds = is;
+                        if (perspective) {
+                            span.operation = RasterOp::terrain_perspective;
+                            span.u = projection[0];
+                            span.v = projection[1];
+                            span.source = projection[2];
+                            span.auxiliary = projection[3];
+                            span.du = projection_step[0];
+                            span.dv = projection_step[1];
+                            span.table = projection_step[2];
+                            span.dauxiliary = projection_step[3];
+                        }
+                        if (lighting_.size() != 0) {
+                            span.flags |= raster_warm_light;
+                        }
+                        frame_.raster->append(span, {depth, iz}, {glow, il});
+                    } else {
+                        for (int i = 0; i < run; ++i) {
+                            if (perspective) {
+                                const auto terrain = terrain_sample(projection[0], projection[1], projection[2],
+                                                                    projection[3]);
+                                if (cursor >= 0 && cursor < frame_height_) {
+                                    const auto& bank = directory_.at(12000);
+                                    const auto sample = texel(bank.offset + 0x8100 + terrain.address);
+                                    const int shade_index = std::clamp(intensity / 256, 0, 127);
+                                    frame_.pixels[cursor * frame_width_ + column] =
+                                        lit_pixel(bytes_.at(bank.offset + 256 + shade_index * 256 + sample), glow);
+                                }
+                                depth = terrain.depth * depth_scale;
+                            } else if (low_detail) {
+                                const auto sample = (intensity & 0xff00) | (shift(low_texture,8) & 255);
+                                if (cursor >= 0 && cursor < static_cast<int>(frame_height_)) {
+                                    frame_.pixels[cursor * frame_width_ + column] =
+                                        lit_pixel(bytes_.at(directory_.at(106).offset + sample), glow);
+                                }
+                            } else {
+                                pixel(column, cursor, combined & 4095, vertical, intensity,
+                                      static_cast<int>(combined >> 12), glow);
                             }
-                        } else { pixel(column, cursor, combined & 4095, vertical, intensity, static_cast<int>(combined >> 12)); }
-                        low_texture += it;
-                        combined += delta;
-                        vertical += iv;
-                        intensity += is;
-                        cursor += downward ? 1 : -1;
+                            put_depth(column, cursor, depth);
+                            depth += iz;
+                            low_texture += it;
+                            combined += delta;
+                            vertical += iv;
+                            intensity += is;
+                            glow += il;
+                            for (unsigned field = 0; field < projection.size(); ++field) {
+                                projection[field] += projection_step[field];
+                            }
+                            cursor += downward ? 1 : -1;
+                        }
                     }
                     c.cursor -= count;
                 }
                 c.previous_y = new_y;
+                c.depth = new_depth;
                 if (!low_detail) { c.u = u; c.v = v; }
                 c.texture = new_texture;
                 c.shade = new_shade;
+                c.light = new_light;
+                c.perspective = current_perspective;
                 u += du;
                 v += dv;
                 texture += dt;
                 shade += ds;
+                light += dl;
                 y += dy;
+                projected_depth += depth_step;
                 ++column;
             }
             if (++scans > maximum_search_steps) {
@@ -567,7 +880,7 @@ private:
     }
 
     void objects() {
-        using Polygon = std::array<std::int32_t, 20>;
+        using Polygon = WorldPolygon;
         std::list<Polygon> queue(2);
         queue.front()[0] = 9999999;
         queue.back()[0] = -9999999;
@@ -603,8 +916,8 @@ private:
         const auto& player = entities.at(state_.player)->words;
         const int cell_x = shift(player[7], 17), cell_z = shift(player[9], 17);
         const auto component = [&](int field, int angle) { return field == 0 ? sine(angle) : cosine(angle); };
-        for (int gz = cell_z - 3; gz < cell_z + 4; ++gz) {
-            for (int gx = cell_x - 3; gx < cell_x + 4; ++gx) {
+        for (int gz = cell_z - object_radius_; gz <= cell_z + object_radius_; ++gz) {
+            for (int gx = cell_x - object_radius_; gx <= cell_x + object_radius_; ++gx) {
                 auto slot = state_.grid[(gz & 63) * 64 + (gx & 63)];
                 while (slot != no_entity) {
                     const auto actor_slot = slot;
@@ -618,7 +931,8 @@ private:
                                            shift(w[9], 8) + (gz < 0 ? -32768 : gz >= 64 ? 32768 : 0)};
                     const IntVector relative{origin.x - camera_.x, origin.y - camera_.y, origin.z - camera_.z};
                     const int center_depth = shift(dot(relative, direction_), 8);
-                    if (w[19] < 10000 && (w[1] & 0x400) != 0) {
+                    if (output_ == RenderOutput::feedback && w[19] >= 1000) { continue; }
+                    if (output_ != RenderOutput::feedback && w[19] < 10000 && (w[1] & 0x400) != 0) {
                         Polygon line{};
                         const auto& parent = entities.at(w[23])->words;
                         const IntVector end{shift(parent[7], 8) - camera_.x, shift(parent[8], 8) - camera_.y,
@@ -633,25 +947,27 @@ private:
                         }
                         line[0] = shift(line[0], 1);
                         line[16] = 42;
+                        line[20] = line[21] = line[22] = line[0] / 2;
                         enqueue(line);
                     }
                     if (w[19] >= 10000) {
                         const IntVector sprite_relative{relative.x,effect_height(origin.x,origin.y,origin.z) - camera_.y,relative.z};
                         const int depth = shift(dot(sprite_relative,direction_),8) + projection_bias;
-                        if (depth <= 0) { continue; }
+                        if (depth <= 0 || (far_depth_ != original_draw_depth && depth >= far_depth_)) { continue; }
                         Polygon polygon{};
                         polygon[0] = depth;
+                        polygon[20] = polygon[21] = polygon[22] = depth;
                         polygon[10] = screen_center_x + dot(sprite_relative, right_) / depth;
                         polygon[13] = screen_center_y - dot(sprite_relative, up_) / depth;
                         if (w[19] < 11000) {
-                            const int size = std::clamp(projection_width_ * 21 / depth - 5, 0, 15);
+                            const int size = std::clamp(projection_width_ * static_cast<int>(image_width) / frame_width_ * 21 / depth - 5, 0, 15);
                             polygon[16] = 45;
                             polygon[3] = ((w[19] - 10000) * 16 + 15 - size) * 735;
                         } else {
                             constexpr int sizes[]{15,10,35,40,23};
                             const auto size = sizes[std::clamp(w[19] - 11000, 0, 4)];
                             polygon[11] = projection_width_ * size / depth;
-                            polygon[14] = (projection_width_ * 5 / 3) * size / depth;
+                            polygon[14] = projection_height_ * size / depth;
                             polygon[16] = 46;
                             polygon[3] = w[20] * 4096;
                         }
@@ -659,7 +975,7 @@ private:
                         continue;
                     }
                     if (w[19] >= 1000) { throw std::runtime_error("Unsupported mission model"); }
-                    if (center_depth <= -10 || center_depth >= far_depth) {
+                    if (center_depth <= -10 || center_depth >= far_depth_) {
                         continue;
                     }
                     const int center_x = dot(relative, right_) / (center_depth + projection_bias);
@@ -670,28 +986,56 @@ private:
                         continue;
                     }
                     if (player[22] != state_.player) {
-                        const std::array<int, 3> marker{screen_center_x + center_x, screen_center_y - center_y,
+                        const std::array<int, 3> marker{(screen_center_x + center_x) * static_cast<int>(image_width) / frame_width_,
+                                                       (screen_center_y - center_y) * static_cast<int>(image_height) / frame_height_,
                                                        std::clamp(shift(center_depth, 6) - 11, 0, 15)};
                         if (actor_slot == player[22]) { target_ = marker; }
                         if (!state_.objective_targets.empty() && actor_slot == state_.objective_targets.front().entity) { objective_ = marker; }
                     }
-                    const auto model = state_.models[w[19]];
-                    const int vertex_count = word(model), face_count = word(model + 4), normal_count = word(model + 8);
+                    const auto replacement =
+                        pack_ && directory_.count(10000 + static_cast<unsigned>(w[19]))
+                            ? pack_->model(request_.level_file, static_cast<unsigned>(w[19]), scenery_,
+                                           center_depth)
+                            : nullptr;
+                    const auto& model_bytes = replacement ? replacement->data : bytes_;
+                    const auto model = replacement ? 0 : state_.models[w[19]];
+                    const auto model_word = [&](std::size_t offset) {
+                        if (!replacement) {
+                            return word(offset);
+                        }
+                        std::uint32_t value = 0;
+                        for (unsigned i = 0; i < 4; ++i) {
+                            value |= std::uint32_t{model_bytes.at(offset + i)} << (i * 8);
+                        }
+                        return static_cast<std::int32_t>(value);
+                    };
+                    const auto model_short = [&](std::size_t offset) {
+                        return replacement ? static_cast<int>(
+                                                 model_bytes.at(offset) |
+                                                 (static_cast<unsigned>(model_bytes.at(offset + 1)) << 8))
+                                           : short_word(offset);
+                    };
+                    const int vertex_count = model_word(model), face_count = model_word(model + 4),
+                              normal_count = model_word(model + 8);
                     if (vertex_count <= 0 || vertex_count > 4096 || face_count < 0 || face_count > 4096 || normal_count < 0 || normal_count > 4096) {
                         throw std::runtime_error("Unsupported model dimensions");
+                    }
+                    if (output_ == RenderOutput::feedback) {
+                        if ((w[1] & 0x20000) != 0) { frame_.consumed_hits.push_back(actor_slot); }
+                        continue;
                     }
                     const int sin_pitch = sine(-w[14]), cos_pitch = cosine(-w[14]);
                     const int sin_roll = sine(-w[15]), cos_roll = cosine(-w[15]);
                     int sin_yaw = sine(-w[13]), cos_yaw = cosine(-w[13]);
-                    if ((w[1] & 128) != 0) {
+                    if ((w[1] & 128) != 0 && !replacement) {
                         sin_yaw = -horizontal_right_.x;
                         cos_yaw = horizontal_right_.z;
                     }
                     std::vector<Point> vertices;
                     for (int v = 0; v < vertex_count; ++v) {
                         const auto address = model + 32 + v * 16;
-                        int x = word(address), y = word(address + 4), z = word(address + 8);
-                        const int mode = word(address + 12);
+                        int x = model_word(address), y = model_word(address + 4), z = model_word(address + 8);
+                        const int mode = model_word(address + 12);
                         if (mode != 1) {
                             const int pitched_y = shift(y * cos_pitch - z * sin_pitch, 8);
                             z = shift(z * cos_pitch + y * sin_pitch, 8);
@@ -711,6 +1055,7 @@ private:
                         y = effect_height(world_x,y,world_z);
                         const IntVector position{world_x - camera_.x, y - camera_.y, world_z - camera_.z};
                         Point point;
+                        point.light = lighting_.sample(world_x, y, world_z);
                         point.depth = shift(dot(position, direction_), 8) + projection_bias;
                         point.x = point.depth < 1 ? screen_max_x : screen_center_x + dot(position, right_) / point.depth;
                         point.y = point.depth < 1 ? screen_max_y : screen_center_y - dot(position, up_) / point.depth;
@@ -726,8 +1071,21 @@ private:
                     std::vector<int> shades;
                     const bool hit = (w[1] & 0x20000) != 0;
                     for (int normal = 0; normal < normal_count; ++normal) {
-                        const auto address = model + word(model + 28) + normal * 12;
-                        shades.push_back(hit ? 127 : std::min(std::max(shift(word(address) * lx + word(address + 4) * ly + word(address + 8) * lz, 8), 0) + word(model + 20), 110));
+                        const auto address = model + model_word(model + 28) + normal * 12;
+                        if (hit && presentation_.flashes == full_presentation_intensity) {
+                            shades.push_back(127);
+                            continue;
+                        }
+                        const int normal_shade =
+                            std::min(std::max(shift(model_word(address) * lx + model_word(address + 4) * ly +
+                                                        model_word(address + 8) * lz,
+                                                    8),
+                                              0) +
+                                         model_word(model + 20),
+                                     110);
+                        shades.push_back(hit ? normal_shade + (127 - normal_shade) * presentation_.flashes /
+                                                                  full_presentation_intensity
+                                             : normal_shade);
                     }
                     if (hit) { frame_.consumed_hits.push_back(actor_slot); }
                     int min_depth = INT32_MAX, max_depth = INT32_MIN;
@@ -736,23 +1094,32 @@ private:
                         max_depth = std::max(max_depth, v.depth);
                     }
                     for (int face = 0; face < face_count; ++face) {
-                        const auto address = model + word(model + 24) + face * 42;
+                        const auto address = model + model_word(model + 24) + face * 42;
                         Polygon polygon{};
-                        polygon[3] = word(address + 24);
-                        polygon[16] = bytes_.at(address + 40);
+                        polygon[3] = model_word(address + 24);
+                        polygon[16] = model_bytes.at(address + 40);
                         const auto animation = (w[1] & 0x40000) != 0 ? state_.landscape_clock.water : state_.landscape_clock.water >> 2;
-                        const int texture_scroll = (bytes_.at(address + 41) & 2) != 0 && (w[1] & 0x10000) == 0 ?
-                            static_cast<int>(animation & 3) * 16 : 0;
+                        const int texture_scroll =
+                            (model_bytes.at(address + 41) & 2) != 0 && (w[1] & 0x10000) == 0
+                                ? static_cast<int>(animation & 3) * 16
+                                : 0;
                         if (polygon[16] == 5) { polygon[3] = w[20]; }
                         for (int i = 0; i < 3; ++i) {
-                            const auto& v = vertices.at(word(address + i * 4));
+                            const auto& v = vertices.at(model_word(address + i * 4));
                             polygon[0] = std::max(polygon[0], v.depth);
-                            polygon[4 + i] = short_word(address + 28 + i * 2);
-                            polygon[7 + i] = short_word(address + 34 + i * 2) + texture_scroll;
+                            polygon[4 + i] = model_short(address + 28 + i * 2);
+                            polygon[7 + i] = model_short(address + 34 + i * 2) + texture_scroll;
                             polygon[10 + i] = v.x;
                             polygon[13 + i] = v.y;
+                            polygon[20 + i] = v.depth;
+                            polygon[23 + i] = v.light;
                             if (polygon[16] == 0 || polygon[16] == 2 || polygon[16] == 4) {
-                                polygon[17 + i] = shades.at(word(address + 12 + i * 4));
+                                polygon[17 + i] = shades.at(model_word(address + 12 + i * 4));
+                                if (replacement &&
+                                    visibility_assets_->pack_masked_textures.count(polygon[3])) {
+                                    constexpr int foliage_ambient = 75;
+                                    polygon[17 + i] = std::max(foliage_ambient, polygon[17 + i]);
+                                }
                             }
                         }
                         const auto area = (polygon[11] - polygon[10]) * (polygon[15] - polygon[13]) -
@@ -779,14 +1146,15 @@ private:
             }
         }
         for (auto it = std::next(queue.begin()); it != std::prev(queue.end()); ++it) {
-            frame_.polygons.push_back(*it);
+            frame_.polygons.emplace_back();
+            std::copy_n(it->begin(), frame_.polygons.back().size(), frame_.polygons.back().begin());
             if ((*it)[16] == 45 || (*it)[16] == 46) { sprite(*it); }
             else if ((*it)[16] == 42) { line(*it); }
             else { triangle(*it); }
         }
     }
 
-    void line(const std::array<std::int32_t, 20>& polygon) {
+    void line(const WorldPolygon& polygon) {
         const int first = polygon[11] < polygon[10] ? 1 : 0, second = 1 - first;
         const int left = polygon[10 + first], right = std::min(polygon[10 + second], screen_max_x + 1);
         if (left >= screen_max_x + 1 || right <= screen_min_x || left > right) { return; }
@@ -800,7 +1168,7 @@ private:
             int top = std::min(previous, current), bottom = std::max(previous, current);
             const int minimum_y = screen_min_y + 1;
             const int maximum_y = screen_max_y - 1;
-            if (bottom < 0 || top >= static_cast<int>(image_height) || top >= bottom) { continue; }
+            if (bottom < 0 || top >= static_cast<int>(frame_height_) || top >= bottom) { continue; }
             int count = bottom - top + 1;
             if (top < minimum_y) { count += top - minimum_y; top = minimum_y; }
             if (bottom > maximum_y) { count -= bottom - maximum_y; bottom = maximum_y; }
@@ -810,19 +1178,30 @@ private:
                 if (clip.second < bottom) { count -= bottom - clip.second; }
                 bottom = clip.second;
             }
-            for (int row = 0; row < count; ++row) {
-                const auto destination = static_cast<std::size_t>(top + row) * image_width + x;
-                if (destination < frame_.pixels.size()) { frame_.pixels[destination] = state_.line_colour; }
+            if (frame_.raster) {
+                auto span = raster_column(RasterOp::solid,x,top,count);
+                span.source = state_.line_colour;
+                frame_.raster->append(span, {polygon[20] * depth_scale, 0});
+            } else {
+                for (int row = 0; row < count; ++row) {
+                    const auto destination = static_cast<std::size_t>(top + row) * frame_width_ + x;
+                    if (destination < frame_.pixels.size()) {
+                        frame_.pixels[destination] = state_.line_colour;
+                        put_depth(x, top + row, polygon[20] * depth_scale);
+                    }
+                }
             }
             previous = current;
         }
     }
 
-    void sprite(const std::array<std::int32_t, 20>& polygon) {
-        if (sprites_.empty() || flame_.empty()) { return; }
+    void sprite(const WorldPolygon& polygon) {
+        const auto assets = frame_.raster ? frame_.raster->assets() : nullptr;
+        if (assets ? assets->sprites_size == 0 || assets->flame_size == 0 : sprites_.empty() || flame_.empty()) { return; }
         const bool scaled_sprite = polygon[16] == 46;
-        const int half_width = scaled_sprite ? polygon[11] : 10;
-        const int half_height = scaled_sprite ? polygon[14] : 17;
+        const int half_width =
+            scaled_sprite ? polygon[11] : 10 * artwork_width(frame_.size) / static_cast<int>(image_width);
+        const int half_height = scaled_sprite ? polygon[14] : 17 * frame_height_ / static_cast<int>(image_height);
         if (half_height == 0) { return; }
         const int left = polygon[10] - half_width, top = polygon[13] - half_height;
         const int right = std::min(polygon[10] + half_width, screen_max_x);
@@ -839,19 +1218,37 @@ private:
                 y2 = std::min(y2, clip.second);
             }
             int v = dy * (y1 - top);
-            for (int y = y1; y <= y2; ++y) {
-                const auto address = polygon[3] + (scaled_sprite ? (u >> 8) + (v >> 8) * 64 : (x - left) * 35 + y - top);
-                const auto code = scaled_sprite ? flame_.at(address) : sprites_.at(address);
-                auto& destination = frame_.pixels[y * image_width + x];
-                destination = bytes_.at(directory_.at(109).offset + code * 256 + destination);
-                v += dy;
+            if (frame_.raster) {
+                auto span = raster_column(scaled_sprite ? RasterOp::sprite_scaled : RasterOp::sprite,x,y1,y2-y1+1);
+                span.source = -(static_cast<int>(scaled_sprite ? assets->flame : assets->sprites) + polygon[3]) - 1;
+                span.table = static_cast<int>(directory_.at(109).offset);
+                span.u = scaled_sprite ? u : (x-left) * 21 / (half_width * 2 + 1) * 35;
+                span.v = scaled_sprite ? v : y1 - top;
+                span.dv = scaled_sprite ? dy : 1;
+                span.auxiliary = half_height * 2 + 1;
+                frame_.raster->append(span, {polygon[20] * depth_scale, 0});
+            } else {
+                for (int y = y1; y <= y2; ++y) {
+                    const auto address = polygon[3] + (scaled_sprite ? (u >> 8) + (v >> 8) * 64 : ((x - left) * 21 / (half_width * 2 + 1)) * 35 + (y - top) * 35 / (half_height * 2 + 1));
+                    const auto code = scaled_sprite ? flame_.at(address) : sprites_.at(address);
+                    auto& destination = frame_.pixels[y * frame_width_ + x];
+                    destination = bytes_.at(directory_.at(109).offset + code * 256 + destination);
+                    if (flame_opacity(code) != 0) {
+                        put_depth(x, y, polygon[20] * depth_scale);
+                    }
+                    v += dy;
+                }
             }
         }
     }
 
-    void triangle(const std::array<std::int32_t, 20>& polygon) {
+    void triangle(const WorldPolygon& polygon) {
         const auto type = detail_ < smooth_model_detail_threshold &&
                           (polygon[16] == 0 || polygon[16] == 2 || polygon[16] == 4) ? 0 : polygon[16];
+        const auto material =
+            (type == 0 || type == 2 || type == 4) ? texture(polygon[3]) : std::pair<int, int>{};
+        const bool masked =
+            type == 4 || (pack_ && visibility_assets_->pack_masked_textures.count(polygon[3]) != 0);
         int first = 0, last = 0;
         for (int i = 1; i < 3; ++i) {
             if (polygon[10 + i] <= polygon[10 + first]) {
@@ -878,9 +1275,9 @@ private:
         if (slope(first, second, 13) < slope(first, third, 13)) {
             std::swap(second, third);
         }
-        std::array<int, 4> top{}, bottom{}, top_step{}, bottom_step{}, middle_step{};
-        constexpr int fields[]{13, 4, 7, 17};
-        for (int i = 0; i < 4; ++i) {
+        std::array<int, 6> top{}, bottom{}, top_step{}, bottom_step{}, middle_step{};
+        constexpr int fields[]{13, 4, 7, 17, 20, 23};
+        for (int i = 0; i < 6; ++i) {
             top[i] = bottom[i] = polygon[fields[i] + first] * scale(fields[i]);
             top_step[i] = slope(first, third, fields[i]);
             bottom_step[i] = slope(first, second, fields[i]);
@@ -888,9 +1285,9 @@ private:
         }
         // Filtered rotors and shadows include column 320, aliasing column zero
         // of the next row in the original planar buffer.
-        const int triangle_max_x = screen_max_x + (type == 1 || type == 40 ? 1 : 0);
+        const int triangle_max_x = screen_max_x + (legacy_raster_ && (type == 1 || type == 40) ? 1 : 0);
         for (int x = polygon[10 + first]; x <= std::min(polygon[10 + last], triangle_max_x); ++x) {
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 top[i] += top_step[i];
                 bottom[i] += bottom_step[i];
             }
@@ -898,7 +1295,7 @@ private:
                 bottom_step = middle_step;
             }
             if (x == polygon[10 + third]) {
-                for (int i = 0; i < 4; ++i) {
+                for (int i = 0; i < 6; ++i) {
                     top_step[i] = -middle_step[i];
                 }
             }
@@ -921,6 +1318,10 @@ private:
             std::uint32_t uv = (static_cast<std::uint32_t>(mapped_v1) << 16) + mapped_u1;
             const std::uint32_t uv_step = (static_cast<std::uint32_t>(dv) << 16) + du;
             int shade = top[3];
+            int depth = top[4];
+            int glow = top[5];
+            const int light_step = (bottom[5] - top[5]) / count;
+            const int depth_step = (bottom[4] - top[4]) / count;
             int separate_u = mapped_u1, separate_v = mapped_v1;
             std::uint32_t rotor = static_cast<std::uint32_t>(mapped_v1 * 2048 + mapped_u1);
             const auto rotor_step = static_cast<std::uint32_t>(dv * 2048 + du);
@@ -929,6 +1330,8 @@ private:
                 count -= clipped;
                 uv += uv_step * clipped;
                 shade += ds * clipped;
+                depth += depth_step * clipped;
+                glow += light_step * clipped;
                 separate_u += du * clipped;
                 separate_v += dv * clipped;
                 rotor += rotor_step * clipped;
@@ -953,41 +1356,96 @@ private:
             if (type != 0 && type != 1 && type != 2 && type != 4 && type != 5 && type != 40) {
                 throw std::runtime_error("Unsupported polygon shader " + std::to_string(type) + " at mission tick " + std::to_string(state_.tick));
             }
-            for (int i = 0; i < count && y1 + i < static_cast<int>(image_height); ++i) {
-                if ((y1 + i) * image_width + x >= frame_.pixels.size()) { break; }
-                auto& destination = frame_.pixels[(y1 + i) * image_width + x];
-                const auto sample = ((uv >> 16) & 0x3f00) | ((uv >> 8) & 63);
+            if (frame_.raster) {
+                auto span = raster_column(RasterOp::textured,x,y1,count);
                 if (type == 40) {
-                    if (detail_ < textured_shadow_detail_threshold) { destination = 0; }
-                    else {
-                        const auto address = (shift(separate_v, 8) & 255) * 256 + (shift(separate_u, 8) & 255);
-                        const auto mask = bytes_.at(directory_.at(110).offset + address);
-                        destination = bytes_.at(directory_.at(500).offset + mask * 256 + destination);
-                    }
+                    span.operation = detail_ < textured_shadow_detail_threshold ? RasterOp::solid : RasterOp::shadow;
+                    span.source = span.operation == RasterOp::solid ? 0 : static_cast<int>(directory_.at(110).offset);
+                    span.table = static_cast<int>(directory_.at(500).offset);
+                    span.u = separate_u; span.v = separate_v; span.du = du; span.dv = dv;
                 } else if (type == 1 || type == 5) {
-                    const auto packed = (rotor & 0xffff0000U) | ((rotor << 5) & 65535);
-                    const auto mask = type == 1 ? bytes_.at(directory_.at(500).offset + 8192 + ((packed >> 10) & 4095)) :
-                        flame_.at(polygon[3] * 4096 + ((packed >> 10) & 4095));
-                    destination = bytes_.at(directory_.at(type == 1 ? 500 : 109).offset + mask * 256 + destination);
+                    span.operation = type == 1 ? RasterOp::rotor : RasterOp::flame;
+                    span.source = type == 1 ? static_cast<int>(directory_.at(500).offset) + 8192 :
+                        -(frame_.raster->assets()->flame + polygon[3] * 4096) - 1;
+                    span.table = static_cast<int>(directory_.at(type == 1 ? 500 : 109).offset);
+                    span.u = static_cast<std::int32_t>(rotor); span.du = static_cast<std::int32_t>(rotor_step);
                 } else {
                     const bool flat = detail_ < smooth_model_detail_threshold || (polygon[17] == polygon[18] && polygon[17] == polygon[19]);
-                    const auto address = type == 4 || flat ?
-                        ((shift(separate_v, 8) & 63) * 256 + (shift(separate_u, 8) & 63)) : static_cast<int>(sample);
-                    const auto sample = texel(state_.textures.at(polygon[3]) + address);
-                    if (type != 4 || sample != 0) {
-                        const auto intensity = type == 4 ? 100 : detail_ < smooth_model_detail_threshold ? polygon[17] : std::clamp(shift(shade, 8), 0, 127);
-                        destination = bytes_.at(state_.filters.at(polygon[3]) + intensity * 256 + sample);
+                    const bool separate = flat || type == 4;
+                    span.operation = separate ? RasterOp::textured_separate : RasterOp::textured;
+                    span.source = material.first;
+                    span.table = material.second;
+                    span.u = separate ? separate_u : static_cast<std::int32_t>(uv);
+                    span.v = separate_v;
+                    span.du = separate ? du : static_cast<std::int32_t>(uv_step); span.dv = dv;
+                    const bool unlit_mask = type == 4;
+                    span.shade = unlit_mask ? 100 * 256 : flat ? polygon[17] * 256 : shade;
+                    span.ds = flat || unlit_mask ? 0 : ds;
+                    if (masked) {
+                        span.flags |= raster_masked_texel;
                     }
                 }
-                uv += uv_step;
-                separate_u += du;
-                separate_v += dv;
-                rotor += rotor_step;
-                shade += ds;
+                if ((type == 0 || type == 2 || type == 4) && lighting_.size() != 0) {
+                    span.flags |= raster_warm_light;
+                }
+                frame_.raster->append(span, type == 40 ? RasterDepth{} : RasterDepth{depth, depth_step},
+                                      {glow, light_step});
+            } else {
+                for (int i = 0; i < count && y1 + i < static_cast<int>(frame_height_); ++i) {
+                    if (static_cast<std::size_t>(y1 + i) * frame_width_ + x >= frame_.pixels.size()) { break; }
+                    auto& destination = frame_.pixels[(y1 + i) * frame_width_ + x];
+                    const auto uv_address = ((uv >> 16) & 0x3f00) | ((uv >> 8) & 63);
+                    if (type == 40) {
+                        if (detail_ < textured_shadow_detail_threshold) { destination = 0; }
+                        else {
+                            const auto address = (shift(separate_v, 8) & 255) * 256 + (shift(separate_u, 8) & 255);
+                            const auto mask = bytes_.at(directory_.at(110).offset + address);
+                            destination = bytes_.at(directory_.at(500).offset + mask * 256 + destination);
+                        }
+                    } else if (type == 1 || type == 5) {
+                        const auto packed = (rotor & 0xffff0000U) | ((rotor << 5) & 65535);
+                        const auto mask = type == 1 ? bytes_.at(directory_.at(500).offset + 8192 + ((packed >> 10) & 4095)) :
+                            flame_.at(polygon[3] * 4096 + ((packed >> 10) & 4095));
+                        destination = bytes_.at(directory_.at(type == 1 ? 500 : 109).offset + mask * 256 + destination);
+                        if ((type == 1 ? mask : flame_opacity(mask)) != 0) {
+                            put_depth(x, y1 + i, depth);
+                        }
+                    } else {
+                        const bool flat = detail_ < smooth_model_detail_threshold || (polygon[17] == polygon[18] && polygon[17] == polygon[19]);
+                        const auto address = type == 4 || flat ?
+                            ((shift(separate_v, 8) & 63) * 256 + (shift(separate_u, 8) & 63)) : static_cast<int>(uv_address);
+                        const auto sample = texel(static_cast<std::size_t>(material.first) + address);
+                        if (!masked || sample != 0) {
+                            const auto intensity = type == 4 ? 100
+                                                   : detail_ < smooth_model_detail_threshold
+                                                       ? polygon[17]
+                                                       : std::clamp(shift(shade, 8), 0, 127);
+                            const auto filter = material.second;
+                            destination =
+                                pack_ ? visibility_assets_->level.at(filter + intensity * 256 + sample)
+                                      : bytes_.at(filter + intensity * 256 + sample);
+                            destination = lit_pixel(destination, glow);
+                            put_depth(x, y1 + i, depth);
+                        }
+                    }
+                    glow += light_step;
+                    uv += uv_step;
+                    separate_u += du;
+                    separate_v += dv;
+                    rotor += rotor_step;
+                    shade += ds;
+                    depth += depth_step;
+                }
             }
         }
     }
 
+    SceneryQuality scenery_ = SceneryQuality::original;
+    std::shared_ptr<const AssetPack> pack_;
+    const CombatEffects* effects_;
+    LightField lighting_;
+    CombatEffectQuality effect_quality_ = CombatEffectQuality::original;
+    double effect_interpolation_ = 1.0;
     const MissionState& state_;
     const FrontendState& request_;
     const std::vector<std::uint8_t>& bytes_;
@@ -995,12 +1453,22 @@ private:
     const std::function<int(int, int)>& height_;
     const std::function<int(int, int)>& surface_height_;
     MissionFrame frame_;
+    RenderOutput output_ = RenderOutput::pixels;
+    DistanceFog fog_ = DistanceFog::off;
+    bool depth_enabled_ = false;
+    FogRange fog_range_{};
+    std::shared_ptr<const RasterAssets> visibility_assets_;
     int screen_min_x = 0, screen_max_x = 319, screen_min_y = -1, screen_max_y = 399;
     int projection_width_ = 319, detail_ = 240;
+    PresentationOptions presentation_;
     IntVector camera_{}, direction_{}, right_{}, up_{}, horizontal_right_{};
     Vector forward_{};
     MapPoint horizontal_{}, vertical_{};
-    std::array<Column, image_width + 1> columns_{};
+    std::vector<Column> columns_;
+    int frame_width_ = static_cast<int>(image_width), frame_height_ = static_cast<int>(image_height);
+    int screen_center_x = 159, screen_center_y = 199, projection_height_ = 531;
+    int far_depth_ = original_draw_depth, object_radius_ = 3;
+    bool legacy_raster_ = true;
     std::array<int,64> water_x_{}, water_y_{};
     Point scratch_{};
     bool upper_base_ = false;
@@ -1012,12 +1480,60 @@ private:
 
 }
 
-MissionFrame render_mission(const MissionState& state, const FrontendState& request,
-                           const std::vector<std::uint8_t>& bytes, const std::map<std::uint32_t, Resource>& directory,
-                           const std::function<std::int32_t(std::int32_t, std::int32_t)>& height, const Archive* globals,
-                           Camera* camera, RenderTiming timing,
-                           const std::function<std::int32_t(std::int32_t, std::int32_t)>& surface_height) {
-    return Renderer(state, request, bytes, directory, height, globals, camera, timing, surface_height).render();
+std::shared_ptr<const RasterAssets> make_raster_assets(const std::vector<std::uint8_t>& bytes,
+    const std::map<std::uint32_t,Resource>& directory,const Archive* globals) {
+    auto assets = std::make_shared<RasterAssets>();
+    assets->level = bytes;
+    assets->alpha = static_cast<int>(directory.at(108).offset);
+    assets->effects_blend = static_cast<int>(directory.at(109).offset);
+    assets->water = static_cast<int>(directory.at(12000).offset) + 0x8100;
+    if (globals) {
+        const auto add = [&](unsigned resource,int& offset,std::size_t& size) {
+            const auto data = globals->load(resource);
+            offset = static_cast<int>(assets->extra.size()); size = data.size();
+            assets->extra.insert(assets->extra.end(),data.begin(),data.end());
+        };
+        add(504,assets->flame,assets->flame_size);
+        add(505,assets->sprites,assets->sprites_size);
+        add(506,assets->hud,assets->hud_size);
+    }
+    std::array<std::uint8_t, palette_bytes> palette{};
+    std::copy_n(bytes.begin() + directory.at(11003).offset, palette.size(), palette.begin());
+    assets->fog = static_cast<int>(assets->extra.size());
+    const auto fog = make_fog_palette(palette);
+    assets->extra.insert(assets->extra.end(), fog.begin(), fog.end());
+    const std::array<int, 3> dust_colour{24, 19, 12};
+    int best = 0, error = INT32_MAX;
+    for (int colour = 0; colour < 256; ++colour) {
+        int distance = 0;
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            const int difference = palette[colour * 3 + channel] - dust_colour[channel];
+            distance += difference * difference;
+        }
+        if (distance < error) {
+            error = distance;
+            best = colour;
+        }
+    }
+    assets->effects_dust = static_cast<int>(assets->extra.size());
+    const auto dust = make_blend_palette(palette, dust_colour, static_cast<std::uint8_t>(best));
+    assets->extra.insert(assets->extra.end(), dust.begin(), dust.end());
+    assets->lighting = static_cast<int>(assets->extra.size());
+    const auto lighting = make_light_palette(palette);
+    assets->extra.insert(assets->extra.end(), lighting.begin(), lighting.end());
+    return assets;
 }
 
+MissionFrame render_mission(const MissionState& state, const FrontendState& request,
+                            const std::vector<std::uint8_t>& bytes,
+                            const std::map<std::uint32_t, Resource>& directory,
+                            const std::function<std::int32_t(std::int32_t, std::int32_t)>& height,
+                            const Archive* globals, Camera* camera, RenderTiming timing,
+                            const std::function<std::int32_t(std::int32_t, std::int32_t)>& surface_height,
+                            std::shared_ptr<const RasterAssets> assets, const CombatEffects* effects,
+                            const CombatLighting* lighting) {
+    return Renderer(state, request, bytes, directory, height, globals, camera, timing, surface_height,
+                    std::move(assets), effects, lighting)
+        .render();
+}
 }

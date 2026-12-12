@@ -10,7 +10,7 @@ namespace {
 constexpr std::uint64_t sector_bytes = 2352, sectors_per_second = 75;
 }
 
-CdAudio::CdAudio(const std::filesystem::path& cue) {
+CdAudio::CdAudio(const std::filesystem::path& cue) : cue_path_(cue) {
     std::ifstream input(cue);
     if (!input) { throw std::runtime_error("Cannot read CD cue"); }
     std::string line, filename;
@@ -51,8 +51,33 @@ CdAudio::CdAudio(const std::filesystem::path& cue) {
         track.end = i + 1 == tracks_.size() ? size : tracks_[i + 1].start;
         if (track.start >= track.end || track.end > size) { throw std::runtime_error("Invalid CD track bounds"); }
     }
+    image_path_ = path;
     image_.open(path, std::ios::binary);
     if (!image_) { throw std::runtime_error("Cannot open CD image"); }
+}
+
+std::vector<std::filesystem::path> CdAudio::dependencies() const {
+    return {cue_path_, image_path_};
+}
+
+void CdAudio::checkpoint(StateArchive& archive) {
+    archive(selected_, position_, end_);
+    if (!archive.loading()) {
+        return;
+    }
+    StateArchive::require(position_ <= end_ && position_ % 4 == 0 &&
+                              end_ <= std::filesystem::file_size(image_path_),
+                          "Invalid suspended CD cursor");
+    if (selected_ != 0) {
+        const auto track = std::find_if(tracks_.begin(), tracks_.end(), [&](const auto& item) {
+            return item.number == selected_ && item.audio;
+        });
+        StateArchive::require(track != tracks_.end() && position_ >= track->start && end_ == track->end,
+                              "Invalid suspended CD track");
+    }
+    image_.clear();
+    image_.seekg(static_cast<std::streamoff>(position_));
+    StateArchive::require(static_cast<bool>(image_), "Cannot restore CD audio cursor");
 }
 
 void CdAudio::play(unsigned track) {

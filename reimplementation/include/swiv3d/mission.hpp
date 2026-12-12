@@ -1,8 +1,13 @@
 #pragma once
 
 #include "swiv3d/frontend.hpp"
+#include "swiv3d/render_options.hpp"
+#include "swiv3d/raster.hpp"
 
 namespace swiv3d {
+namespace detail {
+class StateArchive;
+}
 
 constexpr std::size_t map_side = 512;
 constexpr std::size_t object_slots = 3000;
@@ -159,6 +164,8 @@ struct MissionState {
 
 struct MissionFrame {
     std::vector<std::uint8_t> pixels;
+    // Camera-space depth for the world pass. Zero denotes uncovered background.
+    std::vector<std::uint16_t> depth;
     std::vector<std::uint8_t> terrain_pixels;
     std::vector<std::uint8_t> world_pixels;
     std::vector<std::uint8_t> stats_pixels;
@@ -173,10 +180,15 @@ struct MissionFrame {
     std::array<std::int32_t, 6> target_markers{};
     std::int32_t objective_heading = 0;
     std::vector<std::int32_t> consumed_hits;
+    FrameSize size;
+    std::shared_ptr<detail::RasterScene> raster;
 };
 
 enum class OverlayMode { mission, none, statistics };
 enum class FrameCounterReset { render_end, event_loop_end };
+enum class RenderPass { commit, preview };
+enum class RenderOutput { pixels, commands, feedback };
+enum class DepthOutput { none, world };
 
 struct RenderTiming {
     std::int32_t frames_per_second = mission_tick_rate;
@@ -188,6 +200,19 @@ struct RenderTiming {
     bool cheats_unlocked = false;
     KeyboardState shortcut_keys{};
     FrameCounterReset counter_reset = FrameCounterReset::render_end;
+    RenderPass pass = RenderPass::commit;
+    const MissionState* previous_state = nullptr;
+    double interpolation = 1.0;
+    RenderResolution resolution = RenderResolution::original;
+    DrawDistance draw_distance = DrawDistance::original;
+    DistanceFog fog = DistanceFog::off;
+    CombatEffectQuality combat_effects = CombatEffectQuality::original;
+    LightingQuality lighting = LightingQuality::off;
+    SceneryQuality scenery = SceneryQuality::original;
+    std::shared_ptr<const class AssetPack> asset_pack;
+    RenderOutput output = RenderOutput::pixels;
+    DepthOutput depth = DepthOutput::none;
+    PresentationOptions presentation;
 };
 
 class Mission {
@@ -196,6 +221,11 @@ public:
             const std::vector<std::uint8_t>& configuration, const Archive* globals = nullptr);
     ~Mission();
     MissionState state() const;
+    void checkpoint(detail::StateArchive& archive, const Archive& globals);
+    void effects_checkpoint(detail::StateArchive& archive);
+    void lighting_checkpoint(detail::StateArchive& archive);
+    FrontendState request() const;
+    FlightState controls() const;
     MissionResult result() const;
     std::vector<SoundEvent> take_sound_events();
     void begin_results();

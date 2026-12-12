@@ -11,6 +11,7 @@ __pycache__/
 *.lib
 *.bd
 *.cfg
+settings.ini
 *.slv
 *.smk
 *.scr
@@ -46,3 +47,5 @@ CMakeFiles/
 *.png
 *.mp4
 *.log
+*.os3
+*.os3.tmp.*

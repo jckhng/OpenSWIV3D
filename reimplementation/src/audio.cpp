@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "state_types.hpp"
 #include "combat_math.hpp"
 #include "digital_work.hpp"
 #include "movie_preparation.hpp"
@@ -63,6 +64,29 @@ PcmSample decode_wave(const std::vector<std::uint8_t>& bytes) {
 Audio::Audio(const Archive& sounds) {
     for (const auto& entry : sounds.resources()) {
         samples_.emplace(entry.id / 100, decode_wave(sounds.load(entry.id)));
+    }
+}
+
+std::vector<std::filesystem::path> Audio::dependencies() const {
+    return music_ ? music_->dependencies() : std::vector<std::filesystem::path>{};
+}
+
+void Audio::checkpoint(StateArchive& archive) {
+    archive(voices_, listener_, track_, digital_phase_, effects_volume_, digital_output_, digital_buffer_,
+            digital_offset_, effects_device_, music_device_, device_dma_, timer_service_, digital_work_,
+            cpu_work_, irq_debt_, movie_timer_start_, irq_work_, device_cycles_, movie_, opening_clock_);
+    bool music = music_ != nullptr;
+    archive(music);
+    StateArchive::require(music == (music_ != nullptr), "This suspend requires its original CD cue");
+    if (music) {
+        music_->checkpoint(archive);
+    }
+    StateArchive::require(digital_offset_ <= digital_buffer_.size() && effects_volume_ >= 0 &&
+                              effects_volume_ <= 255,
+                          "Invalid suspended digital buffer");
+    for (const auto& voice : voices_) {
+        StateArchive::require((voice.flags & 1) == 0 || samples_.find(voice.sound) != samples_.end(),
+                              "Unknown suspended sound resource");
     }
 }
 
@@ -345,7 +369,8 @@ std::uint64_t Audio::device_cycles() const {
     return device_cycles_;
 }
 
-std::vector<std::int16_t> Audio::mix_device(std::size_t frames) {
+std::vector<std::int16_t> Audio::mix_device(std::size_t frames, const OutputLevels& levels) {
+    validate_output_levels(levels);
     cpu_work_ = 0;
     std::vector<std::int16_t> output(frames * 2);
     const auto digital = [this] { return device_dma_.next(); };
@@ -373,7 +398,7 @@ std::vector<std::int16_t> Audio::mix_device(std::size_t frames) {
         cpu_work_ += work_per_sample - serviced;
         const auto music_sample = music_ && track_ != 0 ? music_device_.next(music) : DeviceSample{};
         const auto effects_sample = device_dma_.playing() ? effects_device_.next(digital) : effects_device_.silence();
-        const auto sample = device_sum(effects_sample,music_sample);
+        const auto sample = device_sum(effects_sample, music_sample, levels);
         std::copy(sample.begin(),sample.end(),output.begin()+frame*2);
     }
     return output;

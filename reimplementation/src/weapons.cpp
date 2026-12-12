@@ -238,7 +238,7 @@ void Combat::primary(EntityState& player) {
             const auto v = rotate(bullet, {{shot.sideways,shot.vertical,shot.speed}});
             std::copy(v.begin(), v.end(), bullet.words.begin() + 10);
         }
-        ++state_.shots;
+        fired(bullet);
     }
 }
 
@@ -317,7 +317,7 @@ void Combat::special_update() {
                 actor.words[26] = static_cast<int>(pair ? Behavior::missile_pair : Behavior::missile_single);
                 if (!pair && !ground) { actor.words[6] = 0; }
                 sound(actor, 2000);
-                ++state_.shots;
+                fired(actor);
             };
             switch (weapon.phase) {
             case deploy:

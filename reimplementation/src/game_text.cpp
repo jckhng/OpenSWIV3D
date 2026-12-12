@@ -1,4 +1,5 @@
 #include "game_text.hpp"
+#include "overlay_surface.hpp"
 #include "combat_math.hpp"
 
 #include <list>
@@ -22,6 +23,7 @@ std::size_t lookup(const std::vector<std::uint8_t>& bytes, std::size_t table, st
 }
 
 void fill(MissionFrame& frame, const Polygon& polygon, std::uint8_t colour) {
+    OverlaySurface surface(frame.pixels, frame.size, frame.raster.get());
     int first = 0, last = 0;
     for (int i = 1; i < 3; ++i) {
         if (polygon[10 + i] <= polygon[10 + first]) { first = i; }
@@ -43,7 +45,7 @@ void fill(MissionFrame& frame, const Polygon& polygon, std::uint8_t colour) {
         if (x < 0) { continue; }
         const int y1 = shift(top,8), y2 = shift(bottom,8);
         if (y1 >= y2) { continue; }
-        for (int y = std::max(y1,0); y <= std::min(y2,399); ++y) { frame.pixels[y * image_width + x] = colour; }
+        for (int y = std::max(y1,0); y <= std::min(y2,399); ++y) { surface.put(x, y, colour); }
     }
 }
 }
@@ -92,7 +94,7 @@ void advance_messages(MissionState& state) {
 }
 
 void draw_messages(MissionFrame& frame, const MissionState& state, const FrontendState& request,
-                   const Archive& globals, const std::vector<std::uint8_t>& palette) {
+                   const Archive& globals, const std::vector<std::uint8_t>& palette, int text_scale) {
     if (state.messages.empty()) { return; }
     const auto font = globals.load(200), strings = globals.load(100);
     const auto page = lookup(strings,lookup(strings,0,0x630002),0);
@@ -147,7 +149,13 @@ void draw_messages(MissionFrame& frame, const MissionState& state, const Fronten
                 std::vector<std::array<int,3>> points;
                 for (int i = 0; i < vertex_count; ++i) {
                     const auto offset = vertex_offset + i * 12;
-                    const int x = (word(font,offset) + char_x) * 4, y = (word(font,offset + 4) + line_y) * 4, z = word(font,offset + 8) * 4;
+                    const auto scaled = [&](int value) {
+                        return static_cast<int>(std::int64_t{value} * text_scale /
+                                                full_presentation_intensity);
+                    };
+                    const int x = scaled((word(font, offset) + char_x) * 4),
+                              y = scaled((word(font, offset + 4) + line_y) * 4),
+                              z = scaled(word(font, offset + 8) * 4);
                     const int yz = shift(z * cx + y * sx,8), xx = shift(cy * x - sy * yz,8), yy = shift(cx * y - sx * z,8);
                     const int depth = shift(yz * cy + x * sy - message.position[2] * 4,9) + 3425;
                     if (depth < 1) { points.clear(); break; }

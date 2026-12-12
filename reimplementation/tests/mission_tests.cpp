@@ -173,6 +173,87 @@ void test_frame_counter_boundary() {
     require(mission.state().game_counter == 0, "Render-only playback lost its reset");
 }
 
+void test_enhanced_resolution_and_distance() {
+    using namespace swiv3d;
+    const auto archive = level(2000,64,128,TestModel::double_sided_triangle,TestActors::demo);
+    FrontendState request;
+    request.phase = FrontendPhase::mission_request;
+    request.level_file = "DEMO.slv";
+    Mission mission(archive,request,{});
+    RenderTiming timing;
+    timing.overlays = OverlayMode::none;
+    const auto original = mission.render(archive,timing);
+    const auto retained = mission.state();
+    timing.pass = RenderPass::preview;
+    for (auto resolution : {RenderResolution::r640x480, RenderResolution::r1280x960}) {
+        timing.resolution = resolution;
+        const auto size = render_size(resolution);
+        const auto frame = mission.render(archive,timing);
+        require(frame.size.width == size.width && frame.size.height == size.height &&
+                frame.pixels.size() == static_cast<std::size_t>(size.width) * size.height,
+                "Enhanced world rendering returned incorrect framebuffer dimensions");
+        require(frame.view_transform[3] != original.view_transform[3] || frame.view_transform[5] != original.view_transform[5],
+                "Higher resolution left the world projection at its original raster scale");
+        require(mission.state().grid == retained.grid && mission.state().tick == retained.tick,
+                "Enhanced rendering changed retained simulation state");
+    }
+    std::vector<std::uint8_t> bytes;
+    std::map<std::uint32_t,Resource> directory;
+    for (const auto& entry : archive.resources()) {
+        directory.emplace(entry.id,entry);
+        bytes.resize(std::max(bytes.size(),std::size_t(entry.offset) + entry.size));
+        const auto member = archive.load(entry.id);
+        std::copy(member.begin(),member.end(),bytes.begin() + entry.offset);
+    }
+    detail::Camera camera;
+    camera.followed = retained.player;
+    camera.position = original.camera_position;
+    camera.target = original.camera_target;
+    camera.tilt = original.camera_tilt;
+    timing.resolution = RenderResolution::r640x480;
+    timing.draw_distance = DrawDistance::maximum;
+    const auto base_camera = camera;
+    const auto reference = detail::render_mission(retained,request,bytes,directory,
+        [&](int x,int z) { return mission.height(x,z); },nullptr,&camera,timing);
+    constexpr float world_period = 32768.0f;
+    for (auto offset : {-world_period,world_period}) {
+        camera = base_camera;
+        for (unsigned axis : {0U,2U}) { camera.position[axis] += offset; camera.target[axis] += offset; }
+        const auto wrapped = detail::render_mission(retained,request,bytes,directory,
+            [&](int x,int z) { return mission.height(x,z); },nullptr,&camera,timing);
+        require(wrapped.pixels == reference.pixels && wrapped.view_transform == reference.view_transform,
+                "Preview camera and actors use different origins across a wrapped map boundary");
+    }
+    for (int distance : {1600,2600,3600}) {
+        auto state = retained;
+        auto& player = state.entities.front();
+        auto& actor = state.entities[1];
+        actor.words[1] |= 0x20000;
+        actor.words[7] = player.words[7];
+        actor.words[8] = 1000 * 256;
+        actor.words[9] = player.words[9] + distance * 256;
+        state.grid.fill(no_entity);
+        for (auto& entity : state.entities) {
+            const auto cell = ((entity.words[9] >> 17) & 63) * 64 + ((entity.words[7] >> 17) & 63);
+            entity.words[0] = state.grid[cell];
+            state.grid[cell] = entity.slot;
+        }
+        for (auto setting : {DrawDistance::original,DrawDistance::extended,DrawDistance::maximum}) {
+            detail::Camera camera;
+            camera.followed = state.player;
+            camera.position = {player.words[7] / 256.0f,1000,player.words[9] / 256.0f};
+            camera.target = {camera.position[0],1000,camera.position[2] + 1000};
+            timing.resolution = RenderResolution::original;
+            timing.draw_distance = setting;
+            const auto frame = detail::render_mission(state,request,bytes,directory,
+                [](int,int) { return 0; },nullptr,&camera,timing);
+            const auto visible = std::find(frame.consumed_hits.begin(),frame.consumed_hits.end(),actor.slot) != frame.consumed_hits.end();
+            const bool expected = distance < draw_limits(setting).depth;
+            require(visible == expected,"Draw distance did not expand object search and depth clipping together");
+        }
+    }
+}
+
 void test_initialization_and_render() {
     auto archive = level(2000, 64, 128, TestModel::double_sided_triangle);
     swiv3d::FrontendState request;
@@ -567,6 +648,7 @@ void test_mars_initialization() {
 int main() {
     try {
         test_initialization_and_render();
+        test_enhanced_resolution_and_distance();
         test_demo_initialization();
         test_frame_counter_boundary();
         test_flight_grid_crossing();

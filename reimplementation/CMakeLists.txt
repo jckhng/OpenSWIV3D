@@ -2,19 +2,53 @@ cmake_minimum_required(VERSION 3.16)
 project(swiv3d_reimplementation VERSION 0.1.0 LANGUAGES C CXX)
 
 add_library(swiv3d_smacker SHARED third_party/libsmacker/smacker.c)
+# libsmacker uses plain char for signed status codes internally.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(swiv3d_smacker PRIVATE -fsigned-char)
+endif()
 set_target_properties(swiv3d_smacker PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
-add_library(swiv3d_core src/assets.cpp src/audio.cpp src/cd_audio.cpp src/frontend.cpp src/mission.cpp src/mission_render.cpp src/menu_render.cpp src/alpha.cpp src/hud.cpp src/flight.cpp src/combat.cpp src/vehicles.cpp src/enemy_weapons.cpp src/mission_actors.cpp src/weapons.cpp src/special_families.cpp src/weapon_actors.cpp src/input_script.cpp src/campaign.cpp src/profile_file.cpp)
+add_library(swiv3d_core
+    src/alpha.cpp
+    src/asset_pack.cpp
+    src/asset_pack_render.cpp
+    src/assets.cpp
+    src/atomic_file.cpp
+    src/audio.cpp
+    src/bosses.cpp
+    src/campaign.cpp
+    src/cd_audio.cpp
+    src/combat.cpp
+    src/combat_effects.cpp
+    src/combat_lighting.cpp
+    src/cutscene.cpp
+    src/effects_render.cpp
+    src/enemy_weapons.cpp
+    src/flight.cpp
+    src/frontend.cpp
+    src/game_text.cpp
+    src/ground_effects.cpp
+    src/hud.cpp
+    src/input_script.cpp
+    src/later_bosses.cpp
+    src/lunar_actors.cpp
+    src/mars_actors.cpp
+    src/menu_render.cpp
+    src/mission.cpp
+    src/mission_actors.cpp
+    src/mission_render.cpp
+    src/movie_sound.cpp
+    src/pcm_mixer.cpp
+    src/profile_file.cpp
+    src/raster.cpp
+    src/screen_grab.cpp
+    src/special_families.cpp
+    src/suspend.cpp
+    src/vehicles.cpp
+    src/weapon_actors.cpp
+    src/weapons.cpp
+)
 target_include_directories(swiv3d_core PUBLIC include)
-target_sources(swiv3d_core PRIVATE src/pcm_mixer.cpp src/movie_sound.cpp)
-target_sources(swiv3d_core PRIVATE src/bosses.cpp)
-target_sources(swiv3d_core PRIVATE src/lunar_actors.cpp)
-target_sources(swiv3d_core PRIVATE src/mars_actors.cpp)
-target_sources(swiv3d_core PRIVATE src/later_bosses.cpp)
-target_sources(swiv3d_core PRIVATE src/game_text.cpp)
-target_sources(swiv3d_core PRIVATE src/ground_effects.cpp)
-target_sources(swiv3d_core PRIVATE src/cutscene.cpp)
-target_sources(swiv3d_core PRIVATE src/screen_grab.cpp)
 target_link_libraries(swiv3d_core PRIVATE swiv3d_smacker)
 target_compile_features(swiv3d_core PUBLIC cxx_std_17)
 if(MSVC)
@@ -29,15 +63,38 @@ target_link_libraries(swiv3d_assets PRIVATE swiv3d_core)
 add_executable(swiv3d_frontend src/frontend_main.cpp)
 target_link_libraries(swiv3d_frontend PRIVATE swiv3d_core)
 
+option(SWIV3D_SDL_HOST "Build the SDL2/OpenGL host" OFF)
+option(SWIV3D_GPU_TESTS "Build offscreen EGL/GLES renderer tests" OFF)
+
 add_executable(swiv3d_player src/player_main.cpp)
-target_link_libraries(swiv3d_player PRIVATE swiv3d_core)
-if(WIN32)
+add_library(swiv3d_native_options src/native_options.cpp src/native_menu.cpp src/native_input.cpp src/controller_options.cpp)
+target_link_libraries(swiv3d_native_options PUBLIC swiv3d_core)
+target_compile_features(swiv3d_native_options PUBLIC cxx_std_17)
+target_include_directories(swiv3d_native_options PUBLIC include)
+target_link_libraries(swiv3d_player PRIVATE swiv3d_core swiv3d_native_options)
+if(WIN32 AND NOT SWIV3D_SDL_HOST)
     target_sources(swiv3d_player PRIVATE src/window_win32.cpp src/audio_win32.cpp src/device_input_win32.cpp)
     target_link_libraries(swiv3d_player PRIVATE user32 gdi32 winmm xinput9_1_0)
 endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(swiv3d_suspend_tests tests/suspend_tests.cpp)
+    target_link_libraries(swiv3d_suspend_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_suspend COMMAND swiv3d_suspend_tests)
+    add_executable(swiv3d_motion_tests tests/motion_tests.cpp)
+    target_link_libraries(swiv3d_motion_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_motion COMMAND swiv3d_motion_tests)
+    add_executable(swiv3d_native_menu_tests tests/native_menu_tests.cpp)
+    target_link_libraries(swiv3d_native_menu_tests PRIVATE swiv3d_native_options)
+    add_test(NAME swiv3d_native_menu COMMAND swiv3d_native_menu_tests)
+    add_executable(swiv3d_native_input_tests tests/native_input_tests.cpp)
+    target_link_libraries(swiv3d_native_input_tests PRIVATE swiv3d_native_options)
+    add_test(NAME swiv3d_native_input COMMAND swiv3d_native_input_tests)
+    find_package(Threads REQUIRED)
+    add_executable(swiv3d_native_options_tests tests/native_options_tests.cpp)
+    target_link_libraries(swiv3d_native_options_tests PRIVATE swiv3d_native_options Threads::Threads)
+    add_test(NAME swiv3d_native_options COMMAND swiv3d_native_options_tests)
     add_executable(swiv3d_movie_device tests/movie_device_main.cpp)
     target_link_libraries(swiv3d_movie_device PRIVATE swiv3d_core)
     add_executable(swiv3d_video_presenter tests/video_presenter_main.cpp)
@@ -51,6 +108,11 @@ if(BUILD_TESTING)
     target_link_libraries(swiv3d_audio_mix PRIVATE swiv3d_core)
     add_executable(swiv3d_controller_session tests/controller_session_main.cpp)
     target_link_libraries(swiv3d_controller_session PRIVATE swiv3d_core)
+    if(MSVC)
+        # The retained-session fixture keeps more than 1 MiB of snapshot data.
+        math(EXPR controller_fixture_stack_bytes "4 * 1024 * 1024")
+        target_link_options(swiv3d_controller_session PRIVATE "/STACK:${controller_fixture_stack_bytes}")
+    endif()
     add_executable(swiv3d_device_input_tests tests/device_input_tests.cpp src/device_input_win32.cpp)
     target_include_directories(swiv3d_device_input_tests PRIVATE tests/win32_mock)
     target_link_libraries(swiv3d_device_input_tests PRIVATE swiv3d_core)
@@ -60,7 +122,7 @@ if(BUILD_TESTING)
     add_executable(swiv3d_presentation tests/presentation_main.cpp)
     target_link_libraries(swiv3d_presentation PRIVATE swiv3d_core)
     add_executable(swiv3d_cutscene_tests tests/cutscene_tests.cpp)
-    target_link_libraries(swiv3d_cutscene_tests PRIVATE swiv3d_core)
+    target_link_libraries(swiv3d_cutscene_tests PRIVATE swiv3d_core swiv3d_smacker)
     add_test(NAME swiv3d_cutscene COMMAND swiv3d_cutscene_tests)
     add_executable(swiv3d_ground_effects_tests tests/ground_effects_tests.cpp)
     target_link_libraries(swiv3d_ground_effects_tests PRIVATE swiv3d_core)
@@ -94,6 +156,18 @@ if(BUILD_TESTING)
     target_link_libraries(swiv3d_continuous PRIVATE swiv3d_core)
     add_executable(swiv3d_scenario tests/scenario_main.cpp)
     target_link_libraries(swiv3d_scenario PRIVATE swiv3d_core)
+    add_executable(swiv3d_asset_pack_tests tests/asset_pack_tests.cpp)
+    target_link_libraries(swiv3d_asset_pack_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_asset_pack COMMAND swiv3d_asset_pack_tests)
+    add_executable(swiv3d_lighting_tests tests/lighting_tests.cpp)
+    target_link_libraries(swiv3d_lighting_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_lighting COMMAND swiv3d_lighting_tests)
+    add_executable(swiv3d_effects_tests tests/effects_tests.cpp)
+    target_link_libraries(swiv3d_effects_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_effects COMMAND swiv3d_effects_tests)
+    add_executable(swiv3d_visibility_tests tests/visibility_tests.cpp)
+    target_link_libraries(swiv3d_visibility_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_visibility COMMAND swiv3d_visibility_tests)
     add_executable(swiv3d_asset_tests tests/assets_tests.cpp)
     target_link_libraries(swiv3d_asset_tests PRIVATE swiv3d_core)
     add_test(NAME swiv3d_assets COMMAND swiv3d_asset_tests)
@@ -114,6 +188,33 @@ if(BUILD_TESTING)
     add_test(NAME swiv3d_combat COMMAND swiv3d_combat_tests)
     add_executable(swiv3d_window_tests tests/window_tests.cpp src/window_win32.cpp)
     target_include_directories(swiv3d_window_tests PRIVATE tests/win32_mock)
-    target_link_libraries(swiv3d_window_tests PRIVATE swiv3d_core)
+    target_link_libraries(swiv3d_window_tests PRIVATE swiv3d_core swiv3d_native_options)
     add_test(NAME swiv3d_window COMMAND swiv3d_window_tests)
+endif()
+
+if(SWIV3D_SDL_HOST OR SWIV3D_GPU_TESTS)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+    add_library(swiv3d_gles src/gles_renderer.cpp)
+    target_link_libraries(swiv3d_gles PUBLIC swiv3d_core PRIVATE swiv3d_native_options PkgConfig::SDL2)
+    if(SWIV3D_SDL_HOST)
+        set_target_properties(swiv3d_player PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+        target_sources(swiv3d_player PRIVATE src/window_sdl.cpp src/audio_sdl.cpp src/device_input_sdl.cpp)
+        target_compile_definitions(swiv3d_player PRIVATE SWIV3D_SDL_HOST SDL_MAIN_HANDLED)
+        target_link_libraries(swiv3d_player PRIVATE swiv3d_gles PkgConfig::SDL2)
+        if(BUILD_TESTING)
+            add_executable(swiv3d_sdl_tests tests/sdl_tests.cpp src/window_sdl.cpp src/audio_sdl.cpp src/device_input_sdl.cpp)
+            target_compile_definitions(swiv3d_sdl_tests PRIVATE SWIV3D_SDL_HOST SDL_MAIN_HANDLED)
+            target_link_libraries(swiv3d_sdl_tests PRIVATE swiv3d_gles swiv3d_native_options PkgConfig::SDL2)
+            add_test(NAME swiv3d_sdl COMMAND swiv3d_sdl_tests)
+            set_tests_properties(swiv3d_sdl PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        endif()
+    endif()
+    if(SWIV3D_GPU_TESTS)
+        pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+        add_executable(swiv3d_gpu_tests tests/gpu_tests.cpp)
+        target_link_libraries(swiv3d_gpu_tests PRIVATE swiv3d_gles PkgConfig::EGL)
+        add_test(NAME swiv3d_gpu COMMAND swiv3d_gpu_tests)
+        set_tests_properties(swiv3d_gpu PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+    endif()
 endif()

@@ -67,7 +67,7 @@ void Combat::special_family() {
         auto& w = mounted(i).words;
         w[26] = static_cast<int>(behavior); w[1] = 0x3f; w[22] = player.words[22];
         sound(mounted(i), 2000);
-        ++state_.shots;
+        fired(mounted(i));
     };
     const auto discard = [&](int i) {
         auto& object = mounted(i);
@@ -153,7 +153,7 @@ void Combat::special_family() {
                 search_weapon_target(missile);
                 if (missile.words[22] == missile.slot) { missile.words[22] = player.words[22]; }
                 weapon.mounts[1] = no_entity;
-                ++state_.shots;
+                fired(missile);
             }
             sound(mounted(0), 2000);
             discard(0); weapon.phase = reload; break;
@@ -172,7 +172,7 @@ void Combat::special_family() {
                 object.words[5] = slot == 6 ? 0 : 2;
             } else {
                 object.words[26] = static_cast<int>(behavior); object.words[1] = 0x3f;
-                ++state_.shots;
+                fired(object);
                 object.words[15] = 0; object.words[14] = family == 8 ? 60 : 70; object.words[5] = 0;
             }
             object.words[6] = 0; weapon.phase = reload;
@@ -222,7 +222,7 @@ void Combat::special_family() {
                 }};
                 const auto& offset = offsets[sequence];
                 place(mounted(sequence % 2 == 0 ? 0 : 1), missile, offset[0], offset[1], offset[2]);
-                ++state_.shots;
+                fired(missile);
                 sound(missile, 2000);
             }
             if (weapon.progress < 75) { position(0, launcher.extension, MountPose::ready); }

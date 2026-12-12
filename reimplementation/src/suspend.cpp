@@ -1,0 +1,275 @@
+#include "suspend.hpp"
+#include "state_types.hpp"
+#include "atomic_file.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <set>
+
+namespace swiv3d::detail {
+namespace {
+constexpr std::array<std::uint8_t, 8> suspend_magic{'O', 'S', 'W', 'I', 'V', 'S', 'U', 'S'};
+constexpr std::uint32_t suspend_version = 3;
+constexpr std::uint64_t fingerprint_basis = UINT64_C(14695981039346656037);
+constexpr std::uint64_t fingerprint_prime = UINT64_C(1099511628211);
+
+std::uint64_t fingerprint(const std::uint8_t* bytes, std::size_t size, std::uint64_t hash) {
+    for (std::size_t index = 0; index < size; ++index) {
+        hash = (hash ^ bytes[index]) * fingerprint_prime;
+    }
+    return hash;
+}
+struct Dependency {
+    std::string name;
+    std::uint64_t size = 0, hash = 0;
+    void checkpoint(StateArchive& archive) {
+        archive(name, size, hash);
+    }
+};
+Dependency dependency(const std::filesystem::path& path) {
+    return {path.filename().u8string(), std::filesystem::file_size(path), file_fingerprint(path)};
+}
+void verify(const Dependency& expected, const std::filesystem::path& path) {
+    StateArchive::require(std::filesystem::is_regular_file(path) &&
+                              std::filesystem::file_size(path) == expected.size &&
+                              file_fingerprint(path) == expected.hash,
+                          "Suspend resource identity differs from the installed game");
+}
+std::filesystem::path level_path(const std::filesystem::path& game, const std::string& name) {
+    const std::filesystem::path relative = std::filesystem::u8path(name);
+    StateArchive::require(!name.empty() && relative == relative.filename() && !relative.has_root_path(),
+                          "Invalid suspended level filename");
+    auto path = game / relative;
+    path.replace_extension(".SLV");
+    return path;
+}
+}
+
+std::uint64_t state_fingerprint(const std::vector<std::uint8_t>& bytes) {
+    return fingerprint(bytes.data(), bytes.size(), fingerprint_basis);
+}
+std::uint64_t file_fingerprint(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("Cannot read suspend dependency");
+    }
+    std::array<std::uint8_t, 65536> buffer{};
+    auto hash = fingerprint_basis;
+    while (input) {
+        input.read(reinterpret_cast<char*>(buffer.data()), buffer.size());
+        hash = fingerprint(buffer.data(), static_cast<std::size_t>(input.gcount()), hash);
+    }
+    StateArchive::require(input.eof(), "Cannot finish reading suspend dependency");
+    return hash;
+}
+
+void checkpoint_delta(StateArchive& archive, std::vector<std::uint8_t>& bytes,
+                      const std::vector<std::uint8_t>& original) {
+    auto identity = state_fingerprint(original);
+    const auto expected = identity;
+    archive(identity);
+    StateArchive::require(identity == expected,
+                          "Suspended mission initialization differs from the installed resources");
+    struct Change {
+        std::uint64_t offset = 0;
+        std::uint8_t value = 0;
+        void checkpoint(StateArchive& archive) {
+            archive(offset, value);
+        }
+    };
+    std::vector<Change> changes;
+    if (!archive.loading()) {
+        StateArchive::require(bytes.size() == original.size(), "Mutable mission storage changed size");
+        for (std::size_t index = 0; index < bytes.size(); ++index) {
+            if (bytes[index] != original[index]) {
+                changes.push_back({index, bytes[index]});
+            }
+        }
+    }
+    archive(changes);
+    if (!archive.loading()) {
+        return;
+    }
+    bytes = original;
+    std::optional<std::uint64_t> previous;
+    for (const auto& change : changes) {
+        StateArchive::require(change.offset < bytes.size() && (!previous || change.offset > *previous),
+                              "Invalid suspended resource mutation");
+        bytes[static_cast<std::size_t>(change.offset)] = change.value;
+        previous = change.offset;
+    }
+}
+
+void validate_suspended_mission(const MissionState& state) {
+    StateArchive::require(
+        !state.entities.empty() && state.entities.size() <= object_slots + 1 && state.messages.size() <= 50 &&
+            static_cast<unsigned>(state.flight.craft) <= static_cast<unsigned>(CraftKind::hover),
+        "Invalid suspended mission state");
+    std::array<const EntityState*, object_slots + 1> actors{};
+    for (const auto& actor : state.entities) {
+        StateArchive::require(actor.slot >= 0 && actor.slot <= static_cast<int>(object_slots) &&
+                                  !actors[actor.slot],
+                              "Invalid suspended actor slot");
+        StateArchive::require(actor.words[26] >= 0 &&
+                                  actor.words[26] <= static_cast<int>(Behavior::demo_helicopter),
+                              "Invalid suspended actor behavior");
+        actors[actor.slot] = &actor;
+    }
+    StateArchive::require(state.player >= 0 && state.player <= static_cast<int>(object_slots) &&
+                              actors[state.player],
+                          "Missing suspended player");
+    std::array<bool, object_slots + 1> linked{};
+    for (int slot : state.grid) {
+        while (slot != no_entity) {
+            StateArchive::require(slot >= 0 && slot <= static_cast<int>(object_slots) && actors[slot] &&
+                                      !linked[slot],
+                                  "Invalid suspended object grid");
+            linked[slot] = true;
+            slot = actors[slot]->words[0];
+        }
+    }
+    for (auto binding : state.flight.bindings) {
+        StateArchive::require(binding < KeyboardState{}.size(), "Invalid suspended control binding");
+    }
+    for (const auto& target : state.objective_targets) {
+        StateArchive::require(target.entity >= 0 && target.entity <= static_cast<int>(object_slots) &&
+                                  actors[target.entity],
+                              "Invalid suspended objective");
+    }
+    std::array<bool, ground_effect_slots> effects{};
+    for (int first : {state.ground_effects.active, state.ground_effects.free}) {
+        for (int slot = first; slot != no_entity; slot = state.ground_effects.records[slot].next) {
+            StateArchive::require(slot >= 0 && slot < static_cast<int>(ground_effect_slots) && !effects[slot],
+                                  "Invalid suspended ground effect chain");
+            effects[slot] = true;
+        }
+    }
+}
+
+bool can_suspend(const MissionSession& session) {
+    if (!session.frontend || !session.mission || session.cutscene || session.movie_preparation_work != 0 ||
+        session.movie_video_work != 0) {
+        return false;
+    }
+    const auto frontend = session.frontend->state();
+    return frontend.phase == FrontendPhase::mission_request || frontend.mission_menu;
+}
+
+void save_suspend(MissionSession& session, const std::filesystem::path& path,
+                  const std::vector<std::filesystem::path>& protected_files) {
+    StateArchive::require(can_suspend(session), "Enter a mission before suspending");
+    const auto request = session.mission->request();
+    std::vector<std::filesystem::path> sources{session.game / "GLOBAL.BD", session.game / "SOUNDS.BD",
+                                               level_path(session.game, request.level_file)};
+    const auto music = session.audio->dependencies();
+    sources.insert(sources.end(), music.begin(), music.end());
+    auto protected_paths = sources;
+    protected_paths.insert(protected_paths.end(), protected_files.begin(), protected_files.end());
+    protected_paths.push_back(session.game / "SWIV.CFG");
+    if (!session.profile.empty()) {
+        protected_paths.push_back(session.profile);
+    }
+    validate_atomic_destination(path, protected_paths);
+    std::vector<Dependency> resources;
+    for (const auto& source : sources) {
+        resources.push_back(dependency(source));
+    }
+    auto configuration = session.frontend->configuration();
+    auto saved_request = request;
+    std::vector<std::uint8_t> payload;
+    StateArchive archive(payload, StateMode::save);
+    archive(resources, configuration, saved_request, session.previous_keys, session.cd_timer, session.movies,
+            session.frontend_playback, session.opening_movie, session.menu_updates, session.render_rate,
+            session.movie_timing, session.clock, session.previous_state);
+    session.frontend->checkpoint(archive);
+    session.mission->checkpoint(archive, session.globals);
+    session.audio->checkpoint(archive);
+    session.mission->effects_checkpoint(archive);
+    session.mission->lighting_checkpoint(archive);
+    auto magic = suspend_magic;
+    auto version = suspend_version;
+    auto hash = state_fingerprint(payload);
+    std::vector<std::uint8_t> file;
+    StateArchive header(file, StateMode::save);
+    header(magic, version, hash, payload);
+    save_atomic_file(path, file);
+}
+
+MissionSession resume_session(const MissionSession& current, const std::filesystem::path& path) {
+    auto restored = load_suspend(current.game, path, current.profile, current.cd_cue);
+    // A pack belongs to the current host, independent of the saved game.
+    restored.asset_pack = current.asset_pack;
+    return restored;
+}
+
+MissionSession load_suspend(const std::filesystem::path& game, const std::filesystem::path& path,
+                            const std::filesystem::path& profile, const std::filesystem::path& cd_cue) {
+    StateArchive::require(std::filesystem::file_size(path) <= maximum_suspend_bytes,
+                          "Suspend file exceeds its size limit");
+    std::ifstream input(path, std::ios::binary);
+    StateArchive::require(static_cast<bool>(input), "Cannot read suspended mission");
+    std::vector<std::uint8_t> file{std::istreambuf_iterator<char>(input), {}};
+    StateArchive::require(!input.bad(), "Cannot finish reading suspended mission");
+    std::array<std::uint8_t, 8> magic{};
+    std::uint32_t version = 0;
+    std::uint64_t hash = 0;
+    std::vector<std::uint8_t> payload;
+    StateArchive header(file, StateMode::load);
+    header(magic, version, hash, payload);
+    header.finish();
+    StateArchive::require(magic == suspend_magic && version >= 1 && version <= suspend_version,
+                          "Unsupported mission suspend format");
+    StateArchive::require(hash == state_fingerprint(payload), "Mission suspend checksum differs");
+    StateArchive archive(payload, StateMode::load);
+    std::vector<Dependency> resources;
+    std::vector<std::uint8_t> configuration;
+    FrontendState request;
+    archive(resources, configuration, request);
+    StateArchive::require(resources.size() == 3 || resources.size() == 5,
+                          "Invalid suspended dependency list");
+    const auto level = level_path(game, request.level_file);
+    verify(resources[0], game / "GLOBAL.BD");
+    verify(resources[1], game / "SOUNDS.BD");
+    verify(resources[2], level);
+    if (!profile.empty()) {
+        validate_atomic_destination(profile, {game / "SWIV.CFG"});
+    }
+    MissionSession session{Archive::open(game / "GLOBAL.BD")};
+    session.game = game;
+    session.profile = profile;
+    session.frontend = std::make_unique<Frontend>(session.globals, configuration);
+    session.audio = std::make_unique<Audio>(Archive::open(game / "SOUNDS.BD"));
+    if (resources.size() == 5) {
+        const auto cue_name = std::filesystem::u8path(resources[3].name);
+        StateArchive::require(!cue_name.empty() && cue_name == cue_name.filename() &&
+                                  !cue_name.has_root_path(),
+                              "Invalid suspended CD cue name");
+        session.cd_cue = cd_cue.empty() ? game / cue_name : cd_cue;
+        StateArchive::require(std::filesystem::is_regular_file(session.cd_cue),
+                              "This suspend requires --cd-cue FILE");
+        session.audio->open_music(session.cd_cue);
+        const auto music = session.audio->dependencies();
+        verify(resources[3], music.at(0));
+        verify(resources[4], music.at(1));
+    }
+    archive(session.previous_keys, session.cd_timer, session.movies, session.frontend_playback,
+            session.opening_movie, session.menu_updates, session.render_rate, session.movie_timing,
+            session.clock, session.previous_state);
+    session.frontend->checkpoint(archive);
+    session.mission =
+        std::make_unique<Mission>(Archive::open(level), request, configuration, &session.globals);
+    session.mission->checkpoint(archive, session.globals);
+    session.audio->checkpoint(archive);
+    if (version >= 2) {
+        session.mission->effects_checkpoint(archive);
+    }
+    if (version >= 3) {
+        session.mission->lighting_checkpoint(archive);
+    }
+    archive.finish();
+    StateArchive::require(can_suspend(session), "Suspend file has no retained mission");
+    session.resumed = true;
+    return session;
+}
+}

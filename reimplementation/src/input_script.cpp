@@ -1,5 +1,6 @@
 #include "input_script.hpp"
 #include "profile_file.hpp"
+#include "atomic_file.hpp"
 #include "screen_grab.hpp"
 #include "menu_render.hpp"
 
@@ -32,13 +33,16 @@ std::uint32_t number(const std::string& text) {
 }
 
 MissionSession make_session(const std::filesystem::path& game, const std::filesystem::path& profile, MoviePlayback movies) {
-    if (!profile.empty() && std::filesystem::weakly_canonical(profile) == std::filesystem::weakly_canonical(game / "SWIV.CFG")) {
-        throw std::runtime_error("Native profiles must be separate from the preserved specimen");
+    const auto original = game / "SWIV.CFG";
+    if (!profile.empty()) {
+        validate_atomic_destination(profile, {original});
     }
-    auto globals = Archive::open(game / "GLOBAL.BD");
-    const auto bytes = load_profile(!profile.empty() && std::filesystem::exists(profile) ? profile : game / "SWIV.CFG");
-    auto frontend = std::make_unique<Frontend>(globals,bytes);
-    MissionSession session{std::move(globals),{},std::move(frontend),game,profile,{},{},0,movies,{},FrontendPlayback::scripted,0,0};
+    MissionSession session{Archive::open(game / "GLOBAL.BD")};
+    session.game = game;
+    session.profile = profile;
+    session.movies = movies;
+    const auto bytes = load_profile(!profile.empty() && std::filesystem::exists(profile) ? profile : original);
+    session.frontend = std::make_unique<Frontend>(session.globals, bytes);
     session.audio = std::make_unique<Audio>(Archive::open(game / "SOUNDS.BD"));
     return session;
 }

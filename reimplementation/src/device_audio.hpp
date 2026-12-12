@@ -1,6 +1,9 @@
 #pragma once
 
+#include "state_archive.hpp"
+
 #include "combat_math.hpp"
+#include "output_levels.hpp"
 
 #include <array>
 #include <algorithm>
@@ -22,6 +25,9 @@ enum class DeviceFilter { none, sound_blaster };
 // Pending values retain the device's already-interpolated lookahead at a
 // resumed boundary. Ordinary playback starts with an empty channel.
 struct DeviceChannelState {
+    void checkpoint(StateArchive& archive) {
+        archive(phase, interpolation_phase, loaded, previous, current, history, pending);
+    }
     std::uint32_t phase = 0;
     std::optional<std::uint32_t> interpolation_phase;
     bool loaded = false;
@@ -52,6 +58,13 @@ public:
         return channel;
     }
 
+    void checkpoint(StateArchive& archive) {
+        archive(rate_, filter_, state_, pending_);
+        StateArchive::require(rate_ > 0 && rate_ <= device_audio_rate && pending_ <= state_.pending.size() &&
+                                  static_cast<unsigned>(filter_) <=
+                                      static_cast<unsigned>(DeviceFilter::sound_blaster),
+                              "Invalid suspended audio channel");
+    }
     void disable() { state_.phase = 0; }
 
     std::size_t source_frames_needed(std::size_t frames) const {
@@ -175,10 +188,10 @@ private:
     std::size_t pending_ = 0;
 };
 
-inline StereoSample device_sum(const DeviceSample& effects, const DeviceSample& music) {
+inline StereoSample device_sum(const DeviceSample& effects, const DeviceSample& music, const OutputLevels& levels = {}) {
     StereoSample result{};
     for (unsigned channel = 0; channel < 2; ++channel) {
-        const auto value = combat_math::shift(std::int64_t(effects[channel]) + music[channel],13);
+        const auto value = combat_math::shift(output_sum(effects[channel], music[channel], levels), 13);
         result[channel] = static_cast<std::int16_t>(std::clamp(value,-32768,32767));
     }
     return result;

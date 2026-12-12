@@ -7,6 +7,8 @@
 #include <deque>
 #include <fstream>
 #include <iostream>
+#include <initializer_list>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -18,6 +20,8 @@ void require(bool value, const char* message) {
     }
 }
 
+struct MenuEntry { UINT id; HMENU child; std::wstring label; bool checked = false; };
+
 struct WindowApi {
     WNDPROC procedure = nullptr;
     std::wstring title;
@@ -26,6 +30,13 @@ struct WindowApi {
     bool foreground = true;
     bool invalidated = false;
     RECT client{0, 0, 960, 720};
+    RECT outer{100, 100, 1060, 820}, monitor{0, 0, 1920, 1080}, work{0, 0, 1920, 1040};
+    LONG_PTR style = WS_OVERLAPPEDWINDOW;
+    HMENU root_menu = nullptr, assigned_menu = nullptr;
+    std::map<HMENU, std::vector<MenuEntry>> menus;
+    unsigned menus_created = 0, menus_destroyed = 0, menu_attempts = 0, fail_menu_at = 0;
+    bool fail_position = false, iconic = false, zoomed = false;
+    std::string notice;
     RECT destination{};
     BITMAPINFOHEADER bitmap{};
     std::deque<MSG> queue;
@@ -37,6 +48,7 @@ struct WindowApi {
     std::size_t surfaces_created = 0, surfaces_deleted = 0, bitmaps_created = 0, bitmaps_deleted = 0;
     std::size_t selected_bitmaps = 0;
     bool allocation_failure = false;
+    unsigned timer_requests = 0, timer_releases = 0;
 } api;
 
 HWND handle() { return &api; }
@@ -171,6 +183,19 @@ void test_presentation() {
             "Tall window lost vertical letterboxing");
     require(api.visible_copies == 4 && api.visible_clears == 0 && api.visible_draws == 0 && api.selected_bitmaps == 1,
             "Resize exposed a clear or leaked a selected paint bitmap");
+    api.client = {0, 0, 1200, 721};
+    window.present(frame);
+    require(api.destination.top == 0 && api.destination.bottom == 721 &&
+                api.destination.right - api.destination.left == 961,
+            "Aspect fit rounded the limiting height twice");
+    auto wide = frame;
+    wide.size = {1280, 720};
+    wide.pixels.resize(1280 * 720);
+    api.client = {0, 0, 1024, 720};
+    window.present(wide);
+    require(api.destination.left == 0 && api.destination.right == 1024 &&
+                api.destination.top == 72 && api.destination.bottom == 648,
+            "Widescreen frame lost its aspect ratio");
     const auto copies = api.visible_copies;
     api.client = {0,0,0,0};
     window.present(frame);
@@ -209,6 +234,166 @@ void checkpoint(const swiv3d::Mission& mission, const swiv3d::MissionFrame& fram
     require(out.good() && pixels.good(), "Cannot write window flight checkpoint");
 }
 
+const MenuEntry& menu_entry(std::initializer_list<const wchar_t*> path) {
+    auto menu = api.root_menu;
+    const MenuEntry* found = nullptr;
+    for (const auto* label : path) {
+        const auto& entries = api.menus.at(menu);
+        const auto entry = std::find_if(entries.begin(), entries.end(), [label](const auto& candidate) { return candidate.label == label; });
+        require(entry != entries.end(), "Native menu item is missing");
+        found = &*entry;
+        menu = entry->child;
+    }
+    require(found != nullptr, "Native menu path is empty");
+    return *found;
+}
+
+void select_menu(swiv3d::host::Window& window, std::initializer_list<const wchar_t*> path) {
+    const auto id = menu_entry(path).id;
+    api.queue.push_back({handle(), WM_ENTERMENULOOP, 0, 0});
+    api.queue.push_back({handle(), WM_COMMAND, id, 0});
+    api.queue.push_back({handle(), WM_EXITMENULOOP, 0, 0});
+    require(window.poll(), "Native option closed the game window");
+}
+
+enum class KeyRepeat { initial, repeated };
+
+void alt_enter(swiv3d::host::Window& window, KeyRepeat repeat = KeyRepeat::initial) {
+    const auto value = (LPARAM{0x1c} << 16) | (LPARAM{1} << 29) | (repeat == KeyRepeat::repeated ? (LPARAM{1} << 30) : 0);
+    api.queue.push_back({handle(), WM_SYSKEYDOWN, VK_RETURN, value});
+    require(window.poll(), "Fullscreen shortcut closed the game window");
+}
+
+void test_native_controls() {
+    using namespace swiv3d::host;
+    api = {};
+    {
+        Window window;
+        key(WM_KEYDOWN, VK_UP, 0xc8);
+        select_menu(window, {L"&Native", L"&Audio", L"&Music (CD)", L"50%"});
+        require(window.options().audio.music == 50 && window.options().audio.effects == 100 &&
+                menu_entry({L"&Native", L"&Audio", L"&Music (CD)", L"50%"}).checked,
+                "Native music menu changed the wrong output or omitted its check mark");
+        require(!window.keys()[0xc8] && window.take_time_reset() && !window.take_time_reset(),
+                "Native menu retained held keys or lost its one-shot host-clock reset");
+        select_menu(window, {L"&Native", L"&Audio", L"&Master", L"70%"});
+        select_menu(window, {L"&Native", L"&Audio", L"&Effects && movies", L"30%"});
+        require(window.options().audio.master == 70 && window.options().audio.effects == 30,
+                "Native audio menus lost independent levels");
+        select_menu(window, {L"&Native", L"&Display", L"&Motion", L"&Smooth (60 fps)"});
+        require(window.options().motion == MotionMode::smooth &&
+                menu_entry({L"&Native", L"&Display", L"&Motion", L"&Smooth (60 fps)"}).checked,
+                "Smooth motion selection lost its state or check mark");
+        select_menu(window, {L"&Native", L"&Display", L"&Scaling", L"&Stretch to window"});
+        swiv3d::MissionFrame frame;
+        frame.pixels.resize(swiv3d::image_width * swiv3d::image_height);
+        api.client = {0, 0, 1000, 500};
+        api.outer = {200, 100, 1200, 600};
+        api.queue.push_back({handle(), WM_SIZE, 0, 0});
+        require(window.poll(), "Window resize closed the game");
+        window.present(frame);
+        require(api.destination.left == 0 && api.destination.top == 0 && api.destination.right == 1000 &&
+                api.destination.bottom == 500, "Stretch mode kept letterboxing");
+        select_menu(window, {L"&Native", L"&Display", L"&Resolution", L"&640x480"});
+        select_menu(window, {L"&Native", L"&Display", L"&Draw distance", L"&Far (2x)"});
+        require(window.options().resolution == swiv3d::RenderResolution::r640x480 &&
+                window.options().draw_distance == swiv3d::DrawDistance::maximum &&
+                menu_entry({L"&Native", L"&Display", L"&Resolution", L"&640x480"}).checked,
+                "Resolution or distance menu lost its setting/check mark");
+        select_menu(window, {L"&Native", L"&Display", L"Distance &fog", L"&On"});
+        require(window.options().fog == swiv3d::DistanceFog::on &&
+                    menu_entry({L"&Native", L"&Display", L"Distance &fog", L"&On"}).checked,
+                "Windows distance fog control failed");
+        select_menu(window, {L"&Native", L"&Display", L"&Combat effects", L"&Low"});
+        select_menu(window, {L"&Native", L"&Display", L"&Lighting", L"&High"});
+        select_menu(window, {L"&Native", L"&Display", L"&Scenery", L"&High"});
+        require(window.options().scenery == swiv3d::SceneryQuality::high, "Windows scenery control failed");
+        require(window.options().lighting == swiv3d::LightingQuality::high, "Native lighting command failed");
+        require(window.options().combat_effects == swiv3d::CombatEffectQuality::low &&
+                    menu_entry({L"&Native", L"&Display", L"&Combat effects", L"&Low"}).checked,
+                "Windows combat effects control failed");
+        frame.size = {640, 480};
+        frame.pixels.resize(640 * 480);
+        window.present(frame);
+        require(api.bitmap.biWidth == 640 && api.bitmap.biHeight == -480 && api.pixels.size() == 640 * 480,
+                "Native presentation forced a high-resolution frame into the original framebuffer dimensions");
+        select_menu(window, {L"&Native", L"&Accessibility", L"&HUD size", L"150%"});
+        select_menu(window, {L"&Native", L"&Accessibility", L"&Text size", L"125%"});
+        select_menu(window, {L"&Native", L"&Accessibility", L"&Camera motion", L"0%"});
+        select_menu(window, {L"&Native", L"&Accessibility", L"&Flashes", L"25%"});
+        require(window.options().presentation.hud_scale == 150 &&
+                    window.options().presentation.text_scale == 125 &&
+                    window.options().presentation.camera_motion == 0 &&
+                    window.options().presentation.flashes == 25 &&
+                    menu_entry({L"&Native", L"&Accessibility", L"&HUD size", L"150%"}).checked,
+                "Native accessibility menus lost a setting or check mark");
+        select_menu(window, {L"&Native", L"&Accessibility", L"&Reset accessibility"});
+        require(swiv3d::original_presentation(window.options().presentation),
+                "Native accessibility reset failed");
+        select_menu(window, {L"&Native", L"&Session", L"&Suspend and quit"});
+        require(window.take_session_action() == SessionAction::suspend &&
+                    window.take_session_action() == SessionAction::none,
+                "Windows suspend command was not consumed once");
+        select_menu(window, {L"&Native", L"&Session", L"&Resume suspended mission"});
+        require(window.take_session_action() == SessionAction::resume, "Windows resume command was lost");
+        const auto saved = window.options();
+        require(saved.window_width == 1000 && saved.window_height == 500 && saved.position && saved.position->x == 200,
+                "Native settings lost windowed size or position");
+        alt_enter(window);
+        require(window.options().mode == WindowMode::borderless && api.assigned_menu == nullptr &&
+                api.client.right == 1920 && api.client.bottom == 1080 && window.options().window_width == 1000,
+                "Fullscreen missed monitor bounds or overwrote the windowed geometry");
+        require(!window.keys()[0x1c] && window.take_time_reset(), "Alt+Enter leaked into original input");
+        alt_enter(window, KeyRepeat::repeated);
+        require(window.options().mode == WindowMode::borderless && !window.take_time_reset(),
+                "Repeated Alt+Enter toggled fullscreen twice");
+        alt_enter(window);
+        require(window.options().mode == WindowMode::windowed && api.assigned_menu == api.root_menu &&
+                api.client.right == 1000 && api.client.bottom == 500 && api.outer.left == 200,
+                "Leaving fullscreen failed to restore the window and native menu");
+        api.fail_position = true;
+        alt_enter(window);
+        require(window.options().mode == WindowMode::windowed && api.assigned_menu == api.root_menu &&
+                api.client.right == 1000 && !api.notice.empty(), "Failed fullscreen transition lost the prior window state or feedback");
+    }
+    require(api.menus.empty() && api.menus_created == api.menus_destroyed, "Native menu resources leaked");
+    require(api.timer_requests == 1 && api.timer_releases == 1, "Host timer resolution request leaked");
+    api = {};
+    {
+        NativeOptions saved;
+        saved.mode = WindowMode::borderless;
+        saved.audio.music = 35;
+        saved.window_width = 1280;
+        saved.window_height = 800;
+        saved.position = WindowPosition{2000000000, 2000000000};
+        Window window(saved);
+        require(window.options().mode == WindowMode::borderless && window.options().window_width == 1280 &&
+                window.options().position && window.options().position->x == 640 &&
+                menu_entry({L"&Native", L"&Audio", L"&Music (CD)", L"35%"}).checked,
+                "Saved fullscreen, custom gain or offscreen window recovery failed");
+        alt_enter(window);
+        require(window.options().mode == WindowMode::windowed && (api.style & WS_VISIBLE) != 0,
+                "Leaving saved startup fullscreen hid the game window");
+        alt_enter(window);
+    }
+    require(api.menus.empty(), "Closing fullscreen leaked its detached menu tree");
+    api = {};
+    {
+        NativeOptions oversized;
+        oversized.window_width = 32767;
+        oversized.window_height = 32767;
+        Window window(oversized);
+        require(api.client.right == 1920 && api.client.bottom == 1040,
+                "Large saved window dimensions exceeded the available work area");
+    }
+    api = {};
+    api.fail_menu_at = 3;
+    bool rejected = false;
+    try { Window window; }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected && api.menus.empty(), "Partial native menu creation leaked resources");
+}
+
 void replay(const char* game, const char* startup, const char* movie, const std::filesystem::path& output) {
     require(!std::filesystem::exists(output), "Window flight output must be fresh");
     auto session = swiv3d::detail::start_mission(game, startup);
@@ -244,24 +429,41 @@ void replay(const char* game, const char* startup, const char* movie, const std:
 
 }
 
+UINT timeBeginPeriod(UINT period) { require(period == 1, "Unexpected host timer resolution"); ++api.timer_requests; return 0; }
+UINT timeEndPeriod(UINT period) { require(period == 1, "Unexpected host timer release"); ++api.timer_releases; return 0; }
+
 HINSTANCE GetModuleHandleW(const wchar_t*) { return handle(); }
 HCURSOR LoadCursor(HINSTANCE, const char*) { return handle(); }
 unsigned short RegisterClassW(const WNDCLASSW* type) { api.procedure = type->lpfnWndProc; return 1; }
 BOOL AdjustWindowRect(RECT*, DWORD, BOOL) { return TRUE; }
-HWND CreateWindowW(const wchar_t*, const wchar_t* title, DWORD, int, int, int width, int height, HWND, void*, HINSTANCE, void* parameter) {
+HWND CreateWindowW(const wchar_t*, const wchar_t* title, DWORD style, int x, int y, int width, int height, HWND, void* menu, HINSTANCE, void* parameter) {
     api.title = title;
     api.live = true;
     api.client = {0, 0, width, height};
+    if (x == CW_USEDEFAULT) { x = 100; y = 100; }
+    api.outer = {x, y, x + width, y + height};
+    api.style = style;
+    api.assigned_menu = menu;
     CREATESTRUCTW creation{parameter};
     api.procedure(handle(), WM_NCCREATE, 0, reinterpret_cast<LPARAM>(&creation));
     return handle();
 }
-LONG_PTR SetWindowLongPtrW(HWND, int, LONG_PTR value) { api.user = value; return 0; }
-LONG_PTR GetWindowLongPtrW(HWND, int) { return api.user; }
+LONG_PTR SetWindowLongPtrW(HWND, int index, LONG_PTR value) {
+    auto& field = index == GWL_STYLE ? api.style : api.user;
+    const auto previous = field;
+    field = value;
+    return previous;
+}
+LONG_PTR GetWindowLongPtrW(HWND, int index) { return index == GWL_STYLE ? api.style : api.user; }
 LRESULT DefWindowProcW(HWND, UINT message, WPARAM, LPARAM) { return message == WM_NCCREATE ? TRUE : 0; }
-BOOL ShowWindow(HWND, int) { return TRUE; }
+BOOL ShowWindow(HWND, int) { api.style |= WS_VISIBLE; return TRUE; }
 BOOL IsWindow(HWND) { return api.live; }
-BOOL DestroyWindow(HWND window) { api.live = false; api.procedure(window, WM_DESTROY, 0, 0); return TRUE; }
+BOOL DestroyWindow(HWND window) {
+    api.procedure(window, WM_DESTROY, 0, 0);
+    api.live = false;
+    if (api.assigned_menu) { DestroyMenu(api.assigned_menu); api.assigned_menu = nullptr; }
+    return TRUE;
+}
 BOOL PeekMessageW(MSG* message, HWND, UINT, UINT, UINT) {
     if (api.queue.empty()) {
         return FALSE;
@@ -317,10 +519,80 @@ int StretchDIBits(HDC dc, int x, int y, int width, int height, int, int, int, in
 }
 void PostQuitMessage(int) { api.queue.push_back({handle(), WM_QUIT, 0, 0}); }
 
+HMENU CreatePopupMenu() {
+    if (++api.menu_attempts == api.fail_menu_at) { return nullptr; }
+    const auto menu = static_cast<HMENU>(new int(0));
+    api.menus.emplace(menu, std::vector<MenuEntry>{});
+    ++api.menus_created;
+    return menu;
+}
+HMENU CreateMenu() { api.root_menu = CreatePopupMenu(); return api.root_menu; }
+BOOL AppendMenuW(HMENU menu, UINT flags, UINT_PTR id, const wchar_t* label) {
+    const bool popup = (flags & MF_POPUP) != 0;
+    api.menus.at(menu).push_back({popup ? 0U : static_cast<UINT>(id), popup ? reinterpret_cast<HMENU>(id) : nullptr, label});
+    return TRUE;
+}
+BOOL IsMenu(HMENU menu) { return api.menus.count(menu) != 0; }
+BOOL DestroyMenu(HMENU menu) {
+    if (!IsMenu(menu)) { return FALSE; }
+    const auto entries = api.menus.at(menu);
+    api.menus.erase(menu);
+    for (const auto& entry : entries) { if (entry.child) { DestroyMenu(entry.child); } }
+    delete static_cast<int*>(menu);
+    ++api.menus_destroyed;
+    return TRUE;
+}
+BOOL SetMenu(HWND, HMENU menu) { api.assigned_menu = menu; return TRUE; }
+HMENU GetMenu(HWND) { return api.assigned_menu; }
+BOOL CheckMenuRadioItem(HMENU menu, UINT first, UINT last, UINT checked, UINT) {
+    for (auto& entry : api.menus.at(menu)) {
+        if (entry.id >= first && entry.id <= last) { entry.checked = entry.id == checked; }
+    }
+    return TRUE;
+}
+DWORD CheckMenuItem(HMENU menu, UINT id, UINT flags) {
+    for (auto& entry : api.menus.at(menu)) {
+        if (entry.id == id) { entry.checked = (flags & MF_CHECKED) != 0; }
+    }
+    return 0;
+}
+BOOL GetWindowRect(HWND, RECT* rectangle) { *rectangle = api.outer; return TRUE; }
+BOOL GetWindowPlacement(HWND, WINDOWPLACEMENT* placement) {
+    placement->showCmd = (api.style & WS_VISIBLE) != 0 ? SW_SHOWNORMAL : SW_HIDE;
+    placement->rcNormalPosition = api.outer;
+    return TRUE;
+}
+BOOL SetWindowPlacement(HWND window, const WINDOWPLACEMENT* placement) {
+    if (placement->showCmd == SW_HIDE) { api.style &= ~static_cast<LONG_PTR>(WS_VISIBLE); }
+    else { api.style |= WS_VISIBLE; }
+    const auto& r = placement->rcNormalPosition;
+    api.outer = r;
+    api.client = {0, 0, r.right - r.left, r.bottom - r.top};
+    api.procedure(window, WM_SIZE, 0, 0);
+    return TRUE;
+}
+BOOL SetWindowPos(HWND window, HWND, int x, int y, int width, int height, UINT flags) {
+    if (api.fail_position) { api.fail_position = false; return FALSE; }
+    const auto old_width = api.outer.right - api.outer.left, old_height = api.outer.bottom - api.outer.top;
+    if ((flags & SWP_NOMOVE) != 0) { x = api.outer.left; y = api.outer.top; }
+    if ((flags & SWP_NOSIZE) != 0) { width = old_width; height = old_height; }
+    api.outer = {x, y, x + width, y + height};
+    api.client = {0, 0, width, height};
+    api.procedure(window, WM_SIZE, 0, 0);
+    return TRUE;
+}
+BOOL IsIconic(HWND) { return api.iconic; }
+BOOL IsZoomed(HWND) { return api.zoomed; }
+HMONITOR MonitorFromWindow(HWND, DWORD) { return handle(); }
+HMONITOR MonitorFromPoint(POINT, DWORD) { return handle(); }
+BOOL GetMonitorInfoW(HMONITOR, MONITORINFO* monitor) { monitor->rcMonitor = api.monitor; monitor->rcWork = api.work; return TRUE; }
+int MessageBoxA(HWND, const char* text, const char*, UINT) { api.notice = text; return 1; }
+
 int main(int argc, char** argv) {
     try {
         test_keys_and_focus();
         test_presentation();
+        test_native_controls();
         require(api.surfaces_created == api.surfaces_deleted && api.bitmaps_created == api.bitmaps_deleted && api.selected_bitmaps == 0,
                 "Window did not release its offscreen GDI resources");
         if (argc == 5) {
@@ -328,7 +600,7 @@ int main(int argc, char** argv) {
         } else {
             require(argc == 1, "Expected GAME_DIRECTORY FRONTEND_SCRIPT FLIGHT_SCRIPT OUTPUT_DIRECTORY");
         }
-        std::cout << "Production window handler: keys, focus, Escape, palette, letterboxing, offscreen presentation and GDI cleanup passed; Win32 APIs mocked\n";
+        std::cout << "Production window input, native menus, fullscreen restore, palette and resource cleanup passed with mocked Win32 APIs\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

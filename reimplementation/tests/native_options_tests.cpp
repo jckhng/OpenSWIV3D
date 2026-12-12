@@ -1,0 +1,269 @@
+#include "../src/native_options.hpp"
+
+#include <mutex>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+
+void require(bool value, const char* message) {
+    if (!value) { throw std::runtime_error(message); }
+}
+
+template<class Operation>
+void rejects(Operation operation) {
+    bool rejected = false;
+    try { operation(); }
+    catch (const std::exception&) { rejected = true; }
+    require(rejected, "Invalid native setting was accepted");
+}
+
+std::string bytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+void test_options(const std::filesystem::path& directory) {
+    using namespace swiv3d::host;
+    const auto path = directory / "Preferences With Spaces/settings.ini";
+    const auto protected_file = directory / "Pilot Data/SWIV.CFG";
+    validate_native_options_destination(path, {protected_file, {}});
+    rejects([&] { validate_native_options_destination(protected_file, {protected_file}); });
+    rejects([&] { validate_native_options_destination(directory / "Pilot Data/../Pilot Data/SWIV.CFG", {protected_file}); });
+#ifdef _WIN32
+    rejects([&] { validate_native_options_destination(directory / "pilot data/swiv.cfg", {protected_file}); });
+#endif
+    const auto defaults = load_native_options(path);
+    require(defaults.audio.master == 100 && defaults.audio.music == 100 && defaults.audio.effects == 100 &&
+            defaults.resolution == swiv3d::RenderResolution::original && defaults.draw_distance == swiv3d::DrawDistance::original &&
+            defaults.mode == WindowMode::windowed && defaults.motion == MotionMode::original && defaults.scaling == DisplayScaling::aspect &&
+            defaults.window_width == 960 && defaults.window_height == 720 && !defaults.position,
+            "Native defaults changed faithful output or window geometry");
+    save_native_options(path, defaults);
+    const auto linked = directory / "Same File With Another Name.ini";
+    std::filesystem::create_hard_link(path, linked);
+    rejects([&] { validate_native_options_destination(linked, {path}); });
+    std::filesystem::remove(linked);
+    const auto original = bytes(path);
+    auto options = defaults;
+    options.audio = {90, 40, 70};
+    options.presentation = {125, 150, 50, 25};
+    options.controller.left_deadzone = 12000;
+    options.controller.right_deadzone = 0;
+    options.controller.invert_y = true;
+    options.controller.bindings[6] = PadControl::y;
+    options.controller.bindings[pad_pause_action] = PadControl::r3;
+    options.mode = WindowMode::borderless;
+    options.scaling = DisplayScaling::stretch;
+    options.motion = MotionMode::smooth;
+    options.renderer = RenderBackend::gles;
+    options.resolution = swiv3d::RenderResolution::r640x480;
+    options.draw_distance = swiv3d::DrawDistance::maximum;
+    options.window_width = 1280;
+    options.window_height = 800;
+    options.position = WindowPosition{-1280, 120};
+    save_native_options(path, options);
+    const auto loaded = load_native_options(path);
+    require(loaded.audio.master == 90 && loaded.audio.music == 40 && loaded.audio.effects == 70 &&
+            loaded.mode == WindowMode::borderless && loaded.scaling == DisplayScaling::stretch &&
+            loaded.resolution == swiv3d::RenderResolution::r640x480 && loaded.draw_distance == swiv3d::DrawDistance::maximum &&
+            loaded.renderer == RenderBackend::gles && loaded.motion == MotionMode::smooth && loaded.window_width == 1280 && loaded.window_height == 800 && loaded.position &&
+            loaded.position->x == -1280 && loaded.position->y == 120, "Native preferences lost values on reload");
+    require(loaded.controller.left_deadzone == 12000 && loaded.controller.right_deadzone == 0 &&
+                loaded.controller.invert_y && loaded.controller.bindings[6] == PadControl::y &&
+                loaded.controller.bindings[pad_pause_action] == PadControl::r3,
+            "Controller preferences failed to reload");
+    require(loaded.presentation.hud_scale == 125 && loaded.presentation.text_scale == 150 &&
+                loaded.presentation.camera_motion == 50 && loaded.presentation.flashes == 25,
+            "Presentation preferences failed to reload");
+    auto fog = options;
+    fog.fog = swiv3d::DistanceFog::on;
+    save_native_options(path, fog);
+    require(load_native_options(path).fog == swiv3d::DistanceFog::on, "Distance fog failed to persist");
+    save_native_options(path, options);
+    for (auto quality : {swiv3d::CombatEffectQuality::original, swiv3d::CombatEffectQuality::low,
+                         swiv3d::CombatEffectQuality::high}) {
+        auto effects = options;
+        effects.combat_effects = quality;
+        save_native_options(path, effects);
+        require(load_native_options(path).combat_effects == quality,
+                "Combat effects quality failed to reload");
+    }
+    save_native_options(path, options);
+    const auto saved = bytes(path);
+    for (auto quality :
+         {swiv3d::LightingQuality::off, swiv3d::LightingQuality::low, swiv3d::LightingQuality::high}) {
+        auto lighting = defaults;
+        lighting.lighting = quality;
+        save_native_options(path, lighting);
+        require(load_native_options(path).lighting == quality, "Lighting preference failed to round-trip");
+    }
+    save_native_options(path, options);
+    for (auto quality :
+         {swiv3d::SceneryQuality::original, swiv3d::SceneryQuality::low, swiv3d::SceneryQuality::high}) {
+        auto scenery = options;
+        scenery.scenery = quality;
+        save_native_options(path, scenery);
+        require(load_native_options(path).scenery == quality, "Scenery preference failed to round-trip");
+    }
+    save_native_options(path, options);
+    const auto modes_path = directory / "Rendering Modes/settings.ini";
+    for (auto resolution : {swiv3d::RenderResolution::original, swiv3d::RenderResolution::r640x480,
+                            swiv3d::RenderResolution::r1280x960, swiv3d::RenderResolution::r1280x720}) {
+        for (auto distance : {swiv3d::DrawDistance::original,swiv3d::DrawDistance::extended,swiv3d::DrawDistance::maximum}) {
+            auto mode = defaults;
+            mode.resolution = resolution;
+            mode.draw_distance = distance;
+            save_native_options(modes_path,mode);
+            const auto restored = load_native_options(modes_path);
+            require(restored.resolution == resolution && restored.draw_distance == distance,
+                    "A supported resolution/distance combination failed to reload");
+        }
+    }
+    auto invalid_quality = options;
+    invalid_quality.scenery = static_cast<swiv3d::SceneryQuality>(-1);
+    rejects([&] { save_native_options(path, invalid_quality); });
+    require(bytes(path) == saved, "Invalid scenery replaced valid settings");
+    for (int invalid : {-1, 101}) {
+        options.audio.master = invalid;
+        rejects([&] { save_native_options(path, options); });
+        require(bytes(path) == saved, "Rejected preference save replaced the prior file");
+    }
+    for (const auto* malformed : {"pad_left_deadzone=-1",
+                                  "pad_right_deadzone=32767",
+                                  "pad_invert_y=2",
+                                  "pad_bind_fire=unknown",
+                                  "pad_bind_missing=a",
+                                  "music_volume=-1",
+                                  "effects_volume=101",
+                                  "window_width=0",
+                                  "fullscreen=2",
+                                  "renderer=unknown",
+                                  "scaling=unknown",
+                                  "motion=unknown",
+                                  "resolution=1920x1080",
+                                  "draw_distance=unknown",
+                                  "window_x=1",
+                                  "version=8",
+                                  "combat_effects=invalid",
+                                  "lighting=invalid",
+                                  "scenery=invalid",
+                                  "distance_fog=invalid",
+                                  "hud_scale=99",
+                                  "text_scale=151",
+                                  "camera_motion=-1",
+                                  "flash_intensity=101",
+                                  "music_volume=50garbage",
+                                  "music_volume=40\nmusic_volume=50",
+                                  "unknown=1",
+                                  "missing-equals"}) {
+        { std::ofstream output(path); output << malformed << '\n'; }
+        rejects([&] { load_native_options(path); });
+    }
+    {
+        std::ofstream output(path, std::ios::binary);
+        output << "\xef\xbb\xbf# Native preferences\r\nversion=1\r\n music_volume = 30 \r\n";
+    }
+    require(load_native_options(path).controller.left_deadzone == 7849 &&
+                load_native_options(path).controller.bindings[6] == PadControl::a_r2,
+            "Legacy settings lost controller defaults");
+    require(load_native_options(path).audio.music == 30, "Native settings rejected BOM, comments or CRLF");
+    {
+        std::ofstream output(path);
+        output << "version=2\npad_bind_fire=y\n";
+    }
+    require(original_presentation(load_native_options(path).presentation) &&
+                load_native_options(path).controller.bindings[6] == PadControl::y,
+            "Version 2 settings lost controller mappings or original presentation defaults");
+    {
+        std::ofstream output(path);
+        output << "version=3\nmotion=smooth\n";
+    }
+    require(load_native_options(path).fog == swiv3d::DistanceFog::off,
+            "Legacy settings enabled distance fog");
+    {
+        std::ofstream output(path);
+        output << "version=4\ndistance_fog=on\n";
+    }
+    require(load_native_options(path).combat_effects == swiv3d::CombatEffectQuality::original &&
+                load_native_options(path).fog == swiv3d::DistanceFog::on,
+            "Legacy settings lost fog or enabled combat effects");
+    {
+        std::ofstream output(path);
+        output << "version=5\ncombat_effects=high\n";
+    }
+    require(load_native_options(path).lighting == swiv3d::LightingQuality::off &&
+                load_native_options(path).combat_effects == swiv3d::CombatEffectQuality::high,
+            "Version-5 preferences lost effects or enabled lighting");
+    {
+        std::ofstream output(path);
+        output << "version=6\nlighting=high\n";
+    }
+    require(load_native_options(path).scenery == swiv3d::SceneryQuality::original &&
+                load_native_options(path).lighting == swiv3d::LightingQuality::high,
+            "Legacy preferences lost lighting or enabled replacement scenery");
+    const auto unicode = directory / std::filesystem::u8path(u8"Preferences \u00e9\u4fdd") / "settings.ini";
+    save_native_options(unicode, defaults);
+    require(load_native_options(unicode).audio.effects == 100, "Native preferences lost a Unicode path");
+    const auto blocked = directory / "Destination Is A Directory";
+    std::filesystem::create_directory(blocked);
+    rejects([&] { save_native_options(blocked, defaults); });
+    require(std::filesystem::is_directory(blocked), "Failed replacement removed its destination");
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(directory)) {
+        require(entry.path().filename().u8string().find(".tmp.") == std::string::npos,
+                "Failed settings save left an owned temporary file");
+    }
+    save_native_options(path, defaults);
+    require(bytes(path) == original, "Returning to default settings changed their serialization");
+}
+
+void test_concurrent_save(const std::filesystem::path& directory) {
+    using namespace swiv3d::host;
+    const auto path = directory / "Concurrent Settings/settings.ini";
+    NativeOptions a, b;
+    a.audio = {10, 20, 30};
+    b.audio = {80, 70, 60};
+    save_native_options(path, a);
+    std::mutex failure_mutex;
+    std::string failure;
+    const auto write = [&](const NativeOptions& options) {
+        try {
+            for (int run = 0; run < 20; ++run) { save_native_options(path, options); }
+        } catch (const std::exception& error) {
+            std::lock_guard<std::mutex> lock(failure_mutex);
+            failure = error.what();
+        }
+    };
+    std::thread first(write, a), second(write, b);
+    first.join();
+    second.join();
+    require(failure.empty(), ("Concurrent native preferences save failed - " + failure).c_str());
+    const auto loaded = load_native_options(path);
+    const bool first_won = loaded.audio.master == 10 && loaded.audio.music == 20 && loaded.audio.effects == 30;
+    const bool second_won = loaded.audio.master == 80 && loaded.audio.music == 70 && loaded.audio.effects == 60;
+    require(first_won || second_won, "Concurrent saves mixed separate native settings records");
+}
+
+}
+
+int main() {
+    const auto parent = std::filesystem::temp_directory_path();
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto directory = parent / ("OpenSWIV3D-native-options-" + std::to_string(stamp));
+    try {
+        require(std::filesystem::equivalent(directory.parent_path(), parent) && std::filesystem::create_directory(directory),
+                "Cannot create owned test directory");
+        test_options(directory);
+        test_concurrent_save(directory);
+        std::filesystem::remove_all(directory);
+        std::cout << "Native defaults, parsing, reload, failed replacement and concurrent saves passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

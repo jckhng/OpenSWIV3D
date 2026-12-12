@@ -1,4 +1,5 @@
 #include "../src/cutscene.hpp"
+#include "../third_party/libsmacker/smacker.h"
 #include "../src/device_audio.hpp"
 #include "../src/smacker_work.hpp"
 #include "../src/smacker_loading.hpp"
@@ -155,6 +156,17 @@ void synthetic() {
         movie[112] = movie[113] = 1;
         movie.insert(movie.end(), {3,1,2,3,4,5,6,0xff,0xfd,0,0,0, 0,0,0,0,
                                   2,0x80,0x41,0,0xff,0xfc,0,0, 0,0,0,0});
+        auto malformed_palette = movie;
+        malformed_palette[115] = 1;
+        malformed_palette[116] = 0xff;
+        malformed_palette[117] = 0xfe;
+        malformed_palette[118] = 0xff;
+        auto invalid = smk_open_memory(malformed_palette.data(), malformed_palette.size());
+        require(invalid != nullptr, "Cannot open malformed-palette fixture");
+        smk_enable_video(invalid, 1);
+        const auto status = smk_first(invalid);
+        smk_close(invalid);
+        require(status == static_cast<char>(SMK_ERROR), "Decoder suppressed a malformed palette error");
         save(path / "PALETTE.SMK", movie.data(), movie.size());
         swiv3d::detail::Cutscene palette(path, "PALETTE", swiv3d::Archive(archive), {});
         require(!palette.advance(100000), "Palette fixture ended early");

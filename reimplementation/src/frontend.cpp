@@ -1,4 +1,5 @@
 #include "swiv3d/frontend.hpp"
+#include "state_types.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -131,6 +132,9 @@ std::string substitute(std::string format, const std::string& value) {
 
 class Record {
 public:
+    void checkpoint(detail::StateArchive& archive) {
+        archive(data_);
+    }
     std::uint32_t get(std::size_t offset) const {
         if (offset > record_bytes - sizeof(std::uint32_t)) {
             throw std::runtime_error("Profile field exceeds record");
@@ -216,6 +220,9 @@ private:
 
 class Profiles {
 public:
+    void save_state(detail::StateArchive& archive) {
+        archive(records_);
+    }
     explicit Profiles(const std::vector<std::uint8_t>& file) {
         for (auto& record : records_) {
             record.set(0, missing);
@@ -354,6 +361,10 @@ private:
 
 class Menu {
 public:
+    void checkpoint(detail::StateArchive& archive) {
+        archive(rows_, total_, width_, selected_);
+        detail::StateArchive::require(total_ <= rows_.size(), "Invalid suspended menu size");
+    }
     void reset() { total_ = 0; width_ = 0; selected_ = -1; }
 
     void line(std::int32_t height, std::int32_t colour) {
@@ -458,6 +469,18 @@ private:
 
 class Frontend::Impl {
 public:
+    void checkpoint(detail::StateArchive& archive) {
+        profiles_.save_state(archive);
+        archive(menu_, devices_.mouse, devices_.joystick, test_levels_, cheat_page_, pending_cheat_,
+                pending_abort_, pending_grab_, menu_sounds_, menu_polls_, clock_, state_, current_,
+                carry_result_, controller_return_, binding_action_, level_page_, level_count_, summary_,
+                summary_values_, summary_targets_);
+        detail::StateArchive::require(
+            static_cast<unsigned>(state_.phase) <= static_cast<unsigned>(FrontendPhase::grab_name) &&
+                state_.language < resources_.text(character_page_group, 0, all_language_page).size() &&
+                state_.music_type < state_.tracks.size(),
+            "Invalid suspended frontend state");
+    }
     Impl(const Archive& globals, const std::vector<std::uint8_t>& configuration)
         : profiles_(configuration), resources_(globals) {
         state_.language = profiles_.preferences().get(preference_language_offset);
@@ -1491,6 +1514,9 @@ private:
 Frontend::Frontend(const Archive& globals, const std::vector<std::uint8_t>& configuration)
     : impl_(std::make_unique<Impl>(globals, configuration)) {}
 Frontend::~Frontend() = default;
+void Frontend::checkpoint(detail::StateArchive& archive) {
+    impl_->checkpoint(archive);
+}
 void Frontend::press(std::uint32_t scan, KeyShift shift) { impl_->press(scan, shift); }
 void Frontend::presented() { impl_->presented(); }
 bool Frontend::accepts_queued_key(std::uint32_t scan) const { return impl_->accepts_queued_key(scan); }

@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "state_types.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -11,6 +12,12 @@ constexpr unsigned cache_alignment = 4096, sample_alignment = 256;
 std::uint32_t aligned(std::uint64_t value, unsigned alignment) {
     return static_cast<std::uint32_t>((value + alignment - 1) / alignment * alignment);
 }
+}
+
+void MovieSound::checkpoint(StateArchive& archive) {
+    archive(state_, format_, ring_, buffers_, read_, write_, buffer_bytes_, minimum_bytes_, open_);
+    StateArchive::require(state_.current < buffers_.size() && read_ <= ring_.size() && write_ <= ring_.size(),
+                          "Invalid suspended movie audio buffer");
 }
 
 void MovieSound::open(PcmSample sample, std::uint32_t duration) {

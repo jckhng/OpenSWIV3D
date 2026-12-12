@@ -1,20 +1,40 @@
 #pragma once
 
 #include "swiv3d/mission.hpp"
+#include "native_options.hpp"
+#include <string>
 
 namespace swiv3d::host {
 
+enum class InputMode { menu, gameplay, text, capture };
+
 enum class EscapeAction { quit, forward };
+enum class SessionAction { none, suspend, resume };
 
 class Window {
 public:
-    Window();
+    explicit Window(NativeOptions options = {});
     ~Window();
     bool poll();
     bool focused() const;
     KeyboardState keys() const;
     void present(const MissionFrame& frame);
     void escape_action(EscapeAction action);
+    NativeOptions options() const;
+    bool take_time_reset();
+    RenderBackend backend() const;
+    std::string graphics_driver() const;
+    void input_mode(InputMode mode);
+    void dispatched();
+    void release_input();
+#ifdef SWIV3D_SDL_HOST
+    bool take_native_menu_request();
+    void configure(const NativeOptions& options);
+    void gameplay_bindings(const std::array<std::uint32_t, 11>& bindings);
+#else
+    SessionAction take_session_action();
+    void notice(std::string message);
+#endif
 
 private:
     class Impl;

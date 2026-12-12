@@ -7,6 +7,9 @@
 #include <string>
 
 namespace swiv3d {
+namespace detail {
+class StateArchive;
+}
 
 constexpr int initial_debug_counter = -123;
 constexpr unsigned credit_page_count = 3;
@@ -143,6 +146,7 @@ public:
     // the successor sequence. The live configuration may then gain a checkpoint.
     std::vector<std::uint8_t> finish_mission(const MissionResult& result);
     FrontendState state() const;
+    void checkpoint(detail::StateArchive& archive);
     std::vector<MenuRow> rows() const;
     std::vector<std::uint8_t> configuration() const;
     std::vector<std::uint8_t> configuration_file() const;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "state_archive.hpp"
+
 #include "clock.hpp"
 #include "device_audio.hpp"
 
@@ -11,6 +13,12 @@ public:
     enum class Service { none, idle, retained, refill, stopped };
     using Block = std::array<StereoSample,block_frames>;
 
+    void checkpoint(StateArchive& archive) {
+        archive(blocks_, phase_, interrupts_, timer_interrupts_, position_, served_half_, empty_blocks_,
+                playing_, driver_playing_, stop_pending_);
+        StateArchive::require(position_ < block_frames * half_count && served_half_ <= half_count,
+                              "Invalid suspended DMA cursor");
+    }
     void start() {
         driver_playing_ = true;
         stop_pending_ = false;

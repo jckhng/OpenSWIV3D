@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flight.hpp"
+#include "state_archive.hpp"
 
 #include <deque>
 #include <map>
@@ -15,10 +16,14 @@ public:
     using Resource = std::function<std::vector<std::uint8_t>(std::uint32_t)>;
     using Deform = std::function<void(const EntityState&, int)>;
     using ModelBounds = std::function<void(int, int)>;
+    using MuzzleFlash = std::function<void(const EntityState&)>;
+    using VisualEffect = std::function<void(const EntityState&, Behavior)>;
     Combat(MissionState& state, Height height, Resource resource, Deform deform = {}, Height surface = {},
-           std::optional<CraftKind> initial_craft = std::nullopt, ModelBounds bounds = {});
+           std::optional<CraftKind> initial_craft = std::nullopt, ModelBounds bounds = {},
+           VisualEffect effect = {}, MuzzleFlash muzzle = {});
     void advance(const KeyboardState& keys);
     void apply_cheat(int action);
+    void checkpoint(StateArchive& archive);
 
 private:
     enum class NodeKind : std::size_t { water = 6, air = 7, land = 8 };
@@ -31,6 +36,7 @@ private:
     void search(EntityState& actor, int interval, int radius = 1, int mask = 0x44, int bits = 4);
     void aim(EntityState& actor);
     void fire(EntityState& actor);
+    void fired(const EntityState& actor);
     void sound(const EntityState& actor, int id);
     void track_gun(const EntityState& player);
     void pickup(EntityState& actor);
@@ -47,7 +53,12 @@ private:
     void trail(EntityState& actor, int interval);
     std::vector<int> weapon_targets(EntityState& actor, int radius, int mask = 0x4c);
     void search_weapon_target(EntityState& actor);
-    struct ActiveRegion { int actor, passes; };
+    struct ActiveRegion {
+        int actor, passes;
+        void checkpoint(StateArchive& archive) {
+            archive(actor, passes);
+        }
+    };
     std::deque<ActiveRegion> active_regions_;
     void missile(EntityState& actor);
     int face(EntityState& actor, int turn);
@@ -101,6 +112,8 @@ private:
     Resource resource_;
     Deform deform_;
     ModelBounds model_bounds_;
+    VisualEffect visual_effect_;
+    MuzzleFlash muzzle_flash_;
     std::array<int, object_slots + 1> indices_{};
     std::deque<int> free_;
     std::vector<std::array<int, 9>> nodes_;

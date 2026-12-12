@@ -1,5 +1,7 @@
 #pragma once
 
+#include "state_archive.hpp"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -20,6 +22,15 @@ public:
     static constexpr std::uint32_t message_capacity = 160;
     static constexpr std::uint32_t audio_rate = 44100;
 
+    void checkpoint(StateArchive& archive) {
+        archive(sample_rate_, fraction_, counter_, interrupt_phase_, audio_fraction_, audio_pending_,
+                pending_, updates_, frames_, frame_rate_);
+        StateArchive::require(sample_rate_ > 0 && sample_rate_ <= 192000 && counter_ < pit_period_ticks &&
+                                  interrupt_phase_ < interrupts_per_update && fraction_ < 1000000000 &&
+                                  audio_fraction_ < 1000000000 && pending_ <= message_capacity &&
+                                  frame_rate_ >= 4,
+                              "Invalid suspended game clock");
+    }
     explicit CompatibilityClock(std::uint32_t sample_rate = audio_rate) : sample_rate_(sample_rate) {}
 
     void elapse(std::uint64_t nanoseconds) {
@@ -35,6 +46,11 @@ public:
         counter_ = total % pit_period_ticks;
         interrupt_phase_ = interrupts % interrupts_per_update;
         pending_ = static_cast<std::uint32_t>(std::min<std::uint64_t>(message_capacity, pending_ + interrupts / interrupts_per_update));
+    }
+
+    double update_fraction() const {
+        const double ticks = interrupt_phase_ * pit_period_ticks + counter_ + fraction_ / 1000000000.0;
+        return ticks / (pit_period_ticks * interrupts_per_update);
     }
 
     std::uint32_t drain() {

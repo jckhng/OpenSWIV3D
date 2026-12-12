@@ -7,6 +7,9 @@
 
 namespace swiv3d::detail {
 
+class CombatEffects;
+class CombatLighting;
+
 struct Camera {
     std::int32_t followed = no_entity;
     std::array<float, 3> target{}, position{};
@@ -19,12 +22,15 @@ struct Camera {
     std::uint32_t water_clock = 0;
 };
 
-MissionFrame render_mission(const MissionState& state, const FrontendState& request,
-                           const std::vector<std::uint8_t>& bytes,
-                           const std::map<std::uint32_t, Resource>& directory,
-                           const std::function<std::int32_t(std::int32_t, std::int32_t)>& height,
-                           const Archive* globals = nullptr,
-                           Camera* camera = nullptr, RenderTiming timing = {},
-                           const std::function<std::int32_t(std::int32_t, std::int32_t)>& surface_height = {});
+std::shared_ptr<const RasterAssets> make_raster_assets(const std::vector<std::uint8_t>& bytes,
+    const std::map<std::uint32_t,Resource>& directory, const Archive* globals);
 
+MissionFrame
+render_mission(const MissionState& state, const FrontendState& request,
+               const std::vector<std::uint8_t>& bytes, const std::map<std::uint32_t, Resource>& directory,
+               const std::function<std::int32_t(std::int32_t, std::int32_t)>& height,
+               const Archive* globals = nullptr, Camera* camera = nullptr, RenderTiming timing = {},
+               const std::function<std::int32_t(std::int32_t, std::int32_t)>& surface_height = {},
+               std::shared_ptr<const RasterAssets> assets = {}, const CombatEffects* effects = nullptr,
+               const CombatLighting* lighting = nullptr);
 }

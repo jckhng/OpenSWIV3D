@@ -102,7 +102,8 @@ void advance_session(MissionSession& session, const KeyboardState& keyboard, con
 }
 
 MissionFrame render_session(MissionSession& session, RenderTiming timing, const KeyboardState& shortcut_keys) {
-    session.render_rate = timing.frames_per_second;
+    const bool commit = timing.pass == RenderPass::commit;
+    if (commit) { session.render_rate = timing.frames_per_second; }
     if (session.cutscene) {
         return session.movie_preparation_work != 0 || session.movie_video_work != 0 ? session.movie_preparation_frame : session.cutscene->render();
     }
@@ -116,8 +117,11 @@ MissionFrame render_session(MissionSession& session, RenderTiming timing, const 
         std::copy_n(image.begin(),frame.palette.size(),frame.palette.begin());
         return frame;
     }
-    if (session.frontend->state().phase == FrontendPhase::mission_request &&
+    if (commit && session.frontend->state().phase == FrontendPhase::mission_request &&
         session.mission->state().phase != MissionPhase::playing) { begin_results(session); }
+    if (!timing.asset_pack) {
+        timing.asset_pack = session.asset_pack;
+    }
     timing.screen_size = session.frontend->state().screen_size;
     timing.detail = session.frontend->state().detail;
     timing.debug_controls = session.frontend->state().debug_controls;
@@ -133,18 +137,22 @@ MissionFrame render_session(MissionSession& session, RenderTiming timing, const 
     }
     auto frame = session.mission->render(session.globals, timing);
     // The original polls viewport keys after drawing the current camera.
-    if (!menu && timing.overlays == OverlayMode::mission && session.mission->state().finish == FinishKind::none) {
+    if (commit && !menu && timing.overlays == OverlayMode::mission && session.mission->state().finish == FinishKind::none) {
         constexpr unsigned keypad_minus = 0x4a, keypad_plus = 0x4e;
         for (const unsigned scan : {keypad_minus,keypad_plus}) {
             if (shortcut_keys[scan]) { frontend_key(session,scan); }
         }
     }
     apply_gamma(frame,session.frontend->state().gamma);
-    present_audio(session, frame);
+    if (commit) { present_audio(session, frame); }
     if (menu) {
-        draw_menu(frame, session.globals, session.mission->resource(108), *session.frontend);
-        session.frontend->presented();
+        if (timing.output != RenderOutput::feedback) {
+            draw_menu(frame, session.globals, session.mission->resource(108), *session.frontend,
+                      timing.presentation.text_scale);
+        }
+        if (commit) { session.frontend->presented(); }
     }
+    if (frame.raster) { frame.raster->finish(); }
     return frame;
 }
 
@@ -154,11 +162,16 @@ std::vector<std::int16_t> mix_session(MissionSession& session, std::size_t frame
     return session.audio ? session.audio->mix(frames) : std::vector<std::int16_t>(frames * 2);
 }
 
-std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_t frames) {
-    if (session.cutscene && !session.audio) { return session.cutscene->mix_device(frames); }
+std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_t frames, const OutputLevels& levels) {
+    validate_output_levels(levels);
+    if (session.cutscene && !session.audio) {
+        auto output = session.cutscene->mix_device(frames);
+        for (auto& sample : output) { sample = static_cast<std::int16_t>(output_sum(sample, 0, levels)); }
+        return output;
+    }
     if (!session.audio) { return std::vector<std::int16_t>(frames * 2); }
     session.audio->effects_volume(session.frontend->state().volumes[2]);
-    if (session.movie_timing == MovieTiming::updates || !session.cutscene) { return session.audio->mix_device(frames); }
+    if (session.movie_timing == MovieTiming::updates || !session.cutscene) { return session.audio->mix_device(frames, levels); }
     std::vector<std::int16_t> output;
     output.reserve(frames * 2);
     constexpr auto frames_per_millisecond = device_audio_rate / 1000;
@@ -174,7 +187,7 @@ std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_
         if (preparing) {
             count = std::min<std::size_t>(count,(session.movie_preparation_work + work_per_frame - 1) / work_per_frame);
         }
-        const auto samples = session.audio->mix_device(count);
+        const auto samples = session.audio->mix_device(count, levels);
         const auto cpu_work = session.audio->cpu_work();
         output.insert(output.end(),samples.begin(),samples.end());
         frames -= count;

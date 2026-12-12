@@ -61,6 +61,7 @@ public:
         bool playing = false, ended = false;
     };
 
+    void checkpoint(StateArchive& archive);
     void open(PcmSample sample, std::uint32_t duration);
     void append(const std::vector<std::int16_t>& samples);
     bool service(std::uint32_t milliseconds);
@@ -85,11 +86,13 @@ public:
         std::uint64_t wait_return = 0, first_timestamp = 0, driver_entry = 0, activation = 0;
     };
     explicit Audio(const Archive& sounds);
+    void checkpoint(StateArchive& archive);
+    std::vector<std::filesystem::path> dependencies() const;
     void enqueue(const std::vector<SoundEvent>& events);
     void present(const std::vector<SoundEvent>& events, const SoundListener& listener,
                  const std::function<SoundSource(int)>& source);
     std::vector<std::int16_t> mix(std::size_t frames);
-    std::vector<std::int16_t> mix_device(std::size_t frames);
+    std::vector<std::int16_t> mix_device(std::size_t frames, const OutputLevels& levels = {});
     std::uint64_t cpu_work() const;
     std::uint64_t movie_milliseconds() const;
     std::uint32_t movie_bytes_played();

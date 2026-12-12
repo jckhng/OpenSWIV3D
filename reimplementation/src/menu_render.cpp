@@ -2,6 +2,7 @@
 #include "alpha.hpp"
 #include "combat_math.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <cmath>
 
@@ -17,7 +18,7 @@ void apply_gamma(MissionFrame& frame, unsigned gamma) {
 }
 
 void draw_menu(MissionFrame& frame, const Archive& globals, const std::vector<std::uint8_t>& alpha,
-               const Frontend& frontend) {
+               const Frontend& frontend, int text_scale) {
     constexpr int center_x = 160, text_row_height = 19, margin = 5;
     const auto state = frontend.state();
     const int top_y = state.phase == FrontendPhase::mission_pause ? 260 :
@@ -33,28 +34,45 @@ void draw_menu(MissionFrame& frame, const Archive& globals, const std::vector<st
     const auto rows = frontend.rows();
     const int half_width = state.width / 2 + margin;
     const int left = center_x - half_width, right = center_x + half_width;
-    AlphaPresenter presenter(frame.pixels, alpha);
-    const auto box = [&](int x1, int y1, int x2, int y2, std::uint8_t colour) {
-        for (int y = y1; y < y2; ++y) {
-            for (int x = x1; x <= x2; ++x) { presenter.blend(x, y, colour); }
-        }
-    };
+    int height = 0;
+    for (const auto& row : rows) {
+        height += row.kind == 3 ? row.value : text_row_height;
+    }
+    OverlayTransform transform;
+    if (text_scale != full_presentation_intensity) {
+        constexpr int safe_margin = 8;
+        transform.scale = std::min({text_scale,
+                                    (static_cast<int>(image_width) - 2 * safe_margin) *
+                                        full_presentation_intensity / (2 * half_width + 1),
+                                    (static_cast<int>(image_height) - 2 * safe_margin) *
+                                        full_presentation_intensity / std::max(1, height)});
+        transform.scale = std::max(1, transform.scale);
+        transform.anchor_x = center_x;
+        transform.anchor_y = top_y;
+        const int scaled_height =
+            (height * transform.scale + full_presentation_intensity - 1) / full_presentation_intensity;
+        transform.offset_y =
+            std::clamp(top_y, safe_margin, static_cast<int>(image_height) - safe_margin - scaled_height) -
+            top_y;
+    }
+    AlphaPresenter presenter(frame.pixels, alpha, AlphaDestination::ram, frame.size, frame.raster.get(),
+                             transform);
     int y = top_y;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
         if (row.kind == 3) {
-            box(left, y, right, y + row.value, static_cast<std::uint8_t>(row.colour));
+            presenter.blend_box(left, y, right, y + row.value, static_cast<std::uint8_t>(row.colour));
             y += row.value;
             continue;
         }
         if (row.kind < 0 || row.kind > 5) { throw std::runtime_error("Unsupported native menu row"); }
         const bool selected = (row.kind == 0 || row.kind == 4 || row.kind == 5) && row.value == state.selection;
-        box(left, y, right, y + text_row_height, row.kind == 1 ? 0x76 : selected ? 3 : 0xa1);
+        presenter.blend_box(left, y, right, y + text_row_height, row.kind == 1 ? 0x76 : selected ? 3 : 0xa1);
         if (selected) {
-            box(left, y, left, y + text_row_height, 10);
-            box(right, y, right, y + text_row_height, 10);
-            if (i == 0 || rows[i - 1].kind != 0 || rows[i - 1].value != state.selection) { box(left, y, right, y + 1, 10); }
-            if (row.selection_bottom_border) { box(left, y + 18, right, y + 19, 10); }
+            presenter.blend_box(left, y, left, y + text_row_height, 10);
+            presenter.blend_box(right, y, right, y + text_row_height, 10);
+            if (i == 0 || rows[i - 1].kind != 0 || rows[i - 1].value != state.selection) { presenter.blend_box(left, y, right, y + 1, 10); }
+            if (row.selection_bottom_border) { presenter.blend_box(left, y + 18, right, y + 19, 10); }
         }
         y += text_row_height;
     }
@@ -85,15 +103,14 @@ void draw_menu(MissionFrame& frame, const Archive& globals, const std::vector<st
         }
         if (row.kind == 4 || row.kind == 5) {
             constexpr int track_left = center_x - 39, track_right = center_x + 41;
-            box(track_left,y+11,track_right,y+13,0);
-            box(center_x-40,y+9,center_x+40,y+11,255);
+            presenter.blend_box(track_left,y+11,track_right,y+13,0);
+            presenter.blend_box(center_x-40,y+9,center_x+40,y+11,255);
             const int knob = center_x + row.option / 4 - 32;
-            box(knob,y+5,knob+3,y+18,0);
-            box(knob-1,y+3,knob+2,y+16,9);
-            box(knob,y+5,knob+1,y+14,0);
+            presenter.blend_box(knob,y+5,knob+3,y+18,0);
+            presenter.blend_box(knob-1,y+3,knob+2,y+16,9);
+            presenter.blend_box(knob,y+5,knob+1,y+14,0);
         }
         y += text_row_height;
     }
 }
-
 }

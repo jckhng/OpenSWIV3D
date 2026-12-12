@@ -18,6 +18,45 @@ Its private menu handler normalizes aliases before cancellation or confirmation.
 `Mission::Impl::load_level` and `setup_player` own level loading and initial
 player construction within the retained mission state.
 
+`src/native_options.cpp` owns native preference parsing and atomic replacement.
+The window adapter exposes native menu choices and host-clock reset events.
+The three display paths share aspect fitting in `src/native_options.hpp`.
+`src/atomic_file.cpp` handles temporary writes and replacement for native
+settings and suspend files. `src/suspend.cpp` restores game state and preserves
+the active host asset pack when resuming through the menu.
+`src/native_menu.cpp` owns the SDL2 native-options model, presets and a
+self-contained indexed screen using original font resources. The SDL adapter
+routes Select/Back and Alt+N to this screen. The player suspends game clocks,
+pauses queued audio and filters held device buttons through release on return.
+`src/output_levels.hpp` supplies output-only gain values to the audio boundary.
+Compatibility channel progression and IRQ work are evaluated before those gains.
+
+`src/motion.hpp` owns presentation pacing and interpolation of visual snapshots.
+The native host commits rendering and gameplay feedback at the original tick
+rate in smooth mode. Extra `RenderPass::preview` renders use copied world/camera
+state. They preserve profile, input, hit-flash consumption, menu transitions,
+audio-event dispatch and compatibility clocks. Simulation frequency remains
+approximately 40 Hz. A higher-rate simulation needs explicit retiming of
+physics, collision, AI, weapon and effect lifetimes.
+
+`include/swiv3d/render_options.hpp` defines supported raster dimensions and visual
+range limits. `src/mission_render.cpp` rasterizes the world at those dimensions.
+`src/overlay_surface.hpp` maps original artwork coordinates onto the selected
+framebuffer. Alpha blending evaluates each destination pixel's background.
+Enhanced native presentation uses preview passes. Software presentation retains
+the original committed render/state/audio path. The GLES host uses committed
+feedback passes to update cameras, target markers, hit consumption and HUD
+heading without allocating a framebuffer. Its preview passes emit indexed
+raster commands through `include/swiv3d/raster.hpp`. `src/gles_renderer.cpp`
+rasterizes those commands into an integer framebuffer with original palette
+lookup tables. Background-dependent spans are grouped only while their reads
+and writes remain independent. `AlphaPresenter::blend_box` sends menu panels
+as indexed rectangles through the overlay surface, with an inclusive right edge
+and exclusive bottom edge. Video-destination blending evaluates the original
+per-pixel read-plane order. SDL2 presentation, device input and queued audio
+stay behind the existing host interfaces. Movies and original-format captures use their
+resource dimensions.
+
 `third_party/libsmacker` retains its upstream identity, license and dated
 local change notes. The player links it as a replaceable shared library.
 Preserve those notices and ship matching decoder source with Windows builds.
@@ -66,12 +105,14 @@ python tools/package_alpha.py source --out-dir dist
 python tools/package_alpha.py windows --build-dir build/Release --out-dir dist
 ```
 
-Packaging uses an explicit source/runtime allowlist and fresh output paths.
+Packaging uses fresh output paths and an explicit runtime file list. The
+source packager includes C/C++ files under src, include and tests. Compare
+the ZIP contents against the reviewed Git tree before distribution.
 The archives include license notices and corresponding decoder source.
 Review staged files and Git history for imported resources, personal paths
 and local configuration before pushing the repository.
 
-For this alpha, prepare tag `v0.1.0-alpha.7` and a GitHub prerelease titled
+For the alpha.7 baseline, prepare tag `v0.1.0-alpha.7` and a GitHub prerelease titled
 `OpenSWIV3D 0.1.0-alpha.7`, using CHANGELOG.md as the release description.
 Attach the two ZIPs, SHA256SUMS.txt and release-index.json from the reviewed commit. Check their
 hashes against the prepared release before publication. GitHub-generated

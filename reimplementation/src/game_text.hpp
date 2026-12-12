@@ -9,6 +9,6 @@ void cue_message(MissionState& state, std::uint32_t group, std::uint32_t id, int
                  MessageMotion motion = MessageMotion::flying);
 void advance_messages(MissionState& state);
 void draw_messages(MissionFrame& frame, const MissionState& state, const FrontendState& request,
-                   const Archive& globals, const std::vector<std::uint8_t>& palette);
-
+                   const Archive& globals, const std::vector<std::uint8_t>& palette,
+                   int text_scale = full_presentation_intensity);
 }

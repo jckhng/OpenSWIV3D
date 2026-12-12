@@ -65,11 +65,17 @@ def main():
     docs = PROJECT / "release" if (PROJECT / "release").is_dir() else PROJECT
     output.mkdir(parents=True)
     copy_files(docs, output, DOCS)
-    copy_files(PROJECT, output, (Path("docs/DEVELOPMENT.md"), Path("docs/RELEASE_AUDIT.md")))
+    copy_files(PROJECT, output, (
+        "docs/DEVELOPMENT.md", "docs/RELEASE_AUDIT.md",
+        "docs/enhancement-plan.json", "docs/ASSET_PACKS.md",
+    ))
     copy_files(PROJECT, output, (DECODER / name for name in DECODER_FILES))
     if args.kind == "source":
         copy_files(docs, output, (".gitignore", ".gitattributes"))
         copy_files(PROJECT, output, (REIMPLEMENTATION / "CMakeLists.txt", Path("tools/package_alpha.py")))
+        copy_files(PROJECT, output, (
+            "reimplementation/cmake/aarch64-linux.cmake", "ports/linux/Play.sh", "ports/linux/h700.ini",
+        ))
         sources = (path.relative_to(PROJECT) for subtree in ("src", "include", "tests")
                    for path in (PROJECT / REIMPLEMENTATION / subtree).rglob("*")
                    if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".hpp"})

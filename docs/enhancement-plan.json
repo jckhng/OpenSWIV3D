@@ -1,0 +1,68 @@
+{
+  "format_version": 1,
+  "branch": "native-options",
+  "target": "H700/muOS with SDL2 and OpenGL ES 3.0",
+  "presentation_target_fps": 60,
+  "simulation_hz": 40,
+  "hardware_validation": "pending physical device measurements",
+  "phases": [
+    {
+      "phase": 1,
+      "name": "Controller-accessible native options",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["SDL2 on-screen native options", "Select/Back and Alt+N entry", "Audio and display controls", "Original and H700 graphics presets", "Persistent settings and paused clock/audio lifecycle"],
+      "acceptance": ["Injected controller and keyboard navigation", "Held input release on return", "Settings survive a fresh process", "Movie, menu and mission entry checks", "Windows/Linux and ARM/QEMU regressions"]
+    },
+    {
+      "phase": 2,
+      "name": "Controller configuration",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["Queued press/release delivery for short taps", "Per-action controller bindings", "Deadzones and axis inversion", "D-pad-only and analog configurations", "Persistent mappings and reset-to-default action"],
+      "acceptance": ["Injected press, hold and release tests", "Hot-plug and focus tests", "Controls work through frontend and gameplay entry points", "Existing pilot and keyboard mappings load correctly"]
+    },
+    {
+      "phase": 3,
+      "name": "HUD and camera accessibility",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["Independent HUD and text size controls", "Camera-motion intensity", "Flash-intensity control"],
+      "acceptance": ["320x400, 640x480, 1280x960 and 1280x720 layout checks", "Clipping and overlap checks", "Menu and mission readability", "Original-setting capture parity"]
+    },
+    {
+      "phase": 4,
+      "name": "Mission suspend and resume",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["Versioned mission snapshot format", "Atomic save replacement", "Resource identity checks", "Restore actors, RNG, timers, mutable level data, frontend, camera and audio state"],
+      "acceptance": ["Fresh-process resume matches uninterrupted controlled execution", "Save during combat and vehicle transitions", "Reject incompatible or truncated saves", "Interrupted writes preserve the prior save"]
+    },
+    {
+      "phase": 5,
+      "name": "Visibility and draw distance",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["Distance fog", "Smoother visibility transitions", "Depth information for enhanced rendering", "Profile existing 1.5x and 2x settings before extending range"],
+      "acceptance": ["Fixed scenes at multiple headings and ranges", "Gameplay state and activation checks", "Render-time and command-count measurements", "Original-setting capture parity"]
+    },
+    {
+      "phase": 6,
+      "name": "Combat effects",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["Layered explosion fire and smoke", "Sparks, impact dust and tumbling cosmetic debris", "Dedicated visual RNG", "Particle count, lifetime and distance budgets"],
+      "acceptance": ["Deterministic visual event replay", "Overlapping effects and vehicle destruction", "Gameplay state and controlled audio comparisons", "Worst-case particle and frame-cost measurements"]
+    },
+    {
+      "phase": 7,
+      "name": "Localized dynamic lighting",
+      "status": "implemented with headless validation passed",
+      "dependencies": [5, 6],
+      "deliverables": ["Explosion and muzzle-flash light events", "Small-radius terrain and object illumination", "Light count, range and fade budgets"],
+      "acceptance": ["Correct world placement and event lifetime", "Overlapping lights and scene changes", "Quality-level cost measurements", "Original-setting capture parity"]
+    },
+    {
+      "phase": 8,
+      "name": "Asset overrides and replacement scenery",
+      "status": "implemented with headless validation passed",
+      "deliverables": ["Versioned optional asset-pack manifest", "Model, texture and effect overrides", "Fallback resource resolution", "Low-poly replacement trees with distance-based detail"],
+      "acceptance": ["Missing and malformed pack handling", "Transforms and collision integration", "Dense scenery and distance transitions", "Pack-free capture parity", "Source and asset-license review"]
+    }
+  ],
+  "phase_gate": ["Usable integrated build", "Focused automated tests", "Fixed original captures where applicable", "Controlled audio and gameplay-state checks", "Source and package privacy review", "Recorded performance and remaining qualifications"]
+}

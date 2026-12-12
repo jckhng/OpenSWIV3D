@@ -33,6 +33,16 @@ public:
         waveOutClose(device_);
     }
 
+    void clear() {
+        if (waveOutReset(device_) != MMSYSERR_NOERROR) {
+            throw std::runtime_error("Cannot reset native audio output");
+        }
+        next_ = 0;
+    }
+    void playback(AudioPlayback state) {
+        const auto result = state == AudioPlayback::paused ? waveOutPause(device_) : waveOutRestart(device_);
+        if (result != MMSYSERR_NOERROR) { throw std::runtime_error("Cannot change native audio playback"); }
+    }
     void submit(const std::vector<std::int16_t>& samples) {
         if (samples.empty()) { return; }
         auto& buffer = buffers_[next_];
@@ -62,5 +72,9 @@ private:
 
 AudioOutput::AudioOutput() : impl_(std::make_unique<Impl>()) {}
 AudioOutput::~AudioOutput() = default;
+void AudioOutput::clear() {
+    impl_->clear();
+}
+void AudioOutput::playback(AudioPlayback state) { impl_->playback(state); }
 void AudioOutput::submit(const std::vector<std::int16_t>& samples) { impl_->submit(samples); }
 }

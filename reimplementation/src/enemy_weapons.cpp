@@ -26,7 +26,7 @@ void Combat::fire(EntityState& actor) {
             std::copy(v.begin(), v.end(), bullet.words.begin() + 10);
         }
         if (sound_id != 0) { sound(bullet, sound_id); }
-        ++state_.shots;
+        fired(bullet);
         return bullet;
     };
     if (gun == 700 || gun == 701) {
@@ -36,6 +36,9 @@ void Combat::fire(EntityState& actor) {
         if (w[5] >= charge) { return; }
         w[1] &= 0xeffff;
         if ((w[5] & 7) != 0) { return; }
+        if (muzzle_flash_) {
+            muzzle_flash_(actor);
+        }
         auto& target = entity(w[22]).words;
         target[2] -= gun == 700 ? 11 : 19;
         target[1] |= 0x20000;

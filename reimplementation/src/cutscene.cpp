@@ -128,7 +128,7 @@ public:
         clock_.emplace(duration_,tracks_ == 0 ? 0 :
             static_cast<std::uint32_t>(rates_[0] * channels_[0] * depth_[0] / 8));
         smk_enable_all(movie_.get(), SMK_VIDEO_TRACK | tracks_);
-        if (smk_first(movie_.get()) == SMK_ERROR) { throw std::runtime_error("Cannot decode first cutscene frame"); }
+        if (smk_first(movie_.get()) == static_cast<char>(SMK_ERROR)) { throw std::runtime_error("Cannot decode first cutscene frame"); }
         decoded();
         first_pcm_bytes_ = pcm_.size() * depth_[0] / 8;
         stream_.emplace(bytes_);
@@ -264,7 +264,7 @@ private:
         if (frame_ == frames_) { finished_ = true; return true; }
         if (stream_ && !preloaded_) { stream_->next(); }
         preloaded_ = false;
-        if (smk_next(movie_.get()) == SMK_ERROR) { throw std::runtime_error("Cannot decode cutscene frame"); }
+        if (smk_next(movie_.get()) == static_cast<char>(SMK_ERROR)) { throw std::runtime_error("Cannot decode cutscene frame"); }
         ++frame_;
         decoded();
         return false;

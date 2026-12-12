@@ -2,11 +2,13 @@
 
 #include "swiv3d/frontend.hpp"
 #include "swiv3d/mission.hpp"
+#include "swiv3d/asset_pack.hpp"
 #include "audio.hpp"
 #include "cutscene.hpp"
 
 #include <functional>
 #include <istream>
+#include <utility>
 
 namespace swiv3d::detail {
 
@@ -26,6 +28,8 @@ struct FlightSegment {
 std::vector<FlightSegment> read_flight(std::istream& input);
 
 struct MissionSession {
+    explicit MissionSession(Archive resources) : globals(std::move(resources)) {}
+
     Archive globals;
     std::unique_ptr<Mission> mission;
     std::unique_ptr<Frontend> frontend;
@@ -44,6 +48,11 @@ struct MissionSession {
     MovieTiming movie_timing = MovieTiming::updates;
     std::uint64_t movie_video_work = 0;
     MoviePreparation movie_preparation;
+    CompatibilityClock clock{device_audio_rate};
+    std::unique_ptr<MissionState> previous_state;
+    std::filesystem::path cd_cue;
+    bool resumed = false;
+    std::shared_ptr<const AssetPack> asset_pack;
 };
 
 MissionSession start_mission(const std::filesystem::path& game, const std::filesystem::path& input,
@@ -59,6 +68,6 @@ void advance_session(MissionSession& session, const KeyboardState& keys, const D
 MissionFrame render_session(MissionSession& session, RenderTiming timing = {}, const KeyboardState& shortcut_keys = {});
 void present_audio(MissionSession& session, const MissionFrame& frame);
 std::vector<std::int16_t> mix_session(MissionSession& session, std::size_t frames);
-std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_t frames);
+std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_t frames, const OutputLevels& levels = {});
 
 }

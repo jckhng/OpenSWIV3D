@@ -436,11 +436,12 @@ int run_session_tests(int argc,char** argv) {
                 "Grab return lost the mission or restored an unrelated modal yaw");
         DeviceInput input;
         input.joystick_connected = true; input.joystick = {128,128,0}; input.joystick_buttons[0] = true;
-        const auto initial = session.mission->state();
+        const auto initial = session.mission->controls();
         for (int i = 0; i < 12; ++i) { detail::advance_session(session,{},input); }
         auto world = session.mission->state();
-        require(world.flight.controller == ControllerKind::joystick && world.flight.attitude[0] != initial.flight.attitude[0] &&
-                world.flight.control_ticks > initial.flight.control_ticks && world.weapons.primary_held,
+        require(world.flight.controller == ControllerKind::joystick &&
+                    world.flight.attitude[0] != initial.attitude[0] &&
+                    world.flight.control_ticks > initial.control_ticks && world.weapons.primary_held,
                 "Retained joystick input did not steer and fire in the actual mission");
         const auto before_menu = detail::render_session(session).camera_controls;
         detail::frontend_key(session,0x58);

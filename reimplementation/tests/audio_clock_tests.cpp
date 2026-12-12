@@ -311,6 +311,35 @@ void test_miles_timer() {
     }
 }
 
+void test_output_levels() {
+    using namespace swiv3d::detail;
+    const DeviceSample effects{1000 * 8192, -1000 * 8192}, music{2000 * 8192, -2000 * 8192};
+    require(device_sum(effects, music) == StereoSample{3000, -3000}, "Default output levels changed the device sum");
+    require(device_sum(effects, music, {100, 0, 100}) == StereoSample{1000, -1000}, "Music mute changed effects");
+    require(device_sum(effects, music, {100, 100, 0}) == StereoSample{2000, -2000}, "Effects mute changed music");
+    require(device_sum(effects, music, {50, 50, 100}) == StereoSample{1000, -1000}, "Native master/channel gain order differs");
+    require(device_sum(effects, music, {0, 100, 100}) == StereoSample{}, "Native master mute left audible output");
+    Audio reference(bank()), muted(bank());
+    const std::vector<swiv3d::SoundEvent> loop{{0, swiv3d::no_entity, 1000, swiv3d::SoundAction::loop}};
+    const auto source = [](int) { return swiv3d::detail::SoundSource{}; };
+    reference.present(loop, {}, source);
+    muted.present(loop, {}, source);
+    reference.mix_device(12000);
+    const auto silent = muted.mix_device(12000, {0, 100, 100});
+    require(std::all_of(silent.begin(), silent.end(), [](auto value) { return value == 0; }), "Muted device output contains samples");
+    require(reference.device_cycles() == muted.device_cycles() && reference.cpu_work() == muted.cpu_work() &&
+            reference.movie_milliseconds() == muted.movie_milliseconds(), "Native output gain changed compatibility clocks");
+    for (unsigned irq = 1; irq <= 20; ++irq) {
+        require(reference.irq_work(irq) == muted.irq_work(irq), "Native mute changed IRQ service work");
+    }
+    require(reference.mix_device(2400) == muted.mix_device(2400), "Native mute stopped channel/filter advancement");
+    bool rejected = false;
+    const auto cycles = muted.device_cycles();
+    try { muted.mix_device(1, {-1, 100, 100}); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected && muted.device_cycles() == cycles, "Invalid gain advanced device state");
+}
+
 void test_device_audio() {
     swiv3d::detail::DeviceChannel sb(11025,swiv3d::detail::DeviceFilter::sound_blaster);
     const auto filtered = sb.next([] { return swiv3d::detail::StereoSample{-25856,-25856}; });
@@ -641,6 +670,7 @@ int main(int argc, char** argv) {
         test_observed_pit_terminal_count();
         test_miles_timer();
         test_device_audio();
+        test_output_levels();
         test_planar_transfer();
         test_interrupted_transfer();
         test_generated_timer_service();

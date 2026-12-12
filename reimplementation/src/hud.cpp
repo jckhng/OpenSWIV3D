@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 namespace swiv3d::detail {
+
 namespace {
 
 constexpr double pi = 3.14159265358979323846;
@@ -74,9 +75,13 @@ enum class Align { left, center, right };
 class Hud {
 public:
     Hud(MissionFrame& frame, const Archive& globals, const FrontendState& request, const MissionState& state,
-        const std::vector<std::uint8_t>& map, const std::vector<std::uint8_t>& alpha, const std::vector<std::uint8_t>& palette,
-        MapMarkers markers = MapMarkers::normal)
-        : frame_(frame), request_(request), state_(state), map_(map), palette_(palette), presenter_(frame.pixels, alpha), markers_(markers) {
+        const std::vector<std::uint8_t>& map, const std::vector<std::uint8_t>& alpha,
+        const std::vector<std::uint8_t>& palette, MapMarkers markers = MapMarkers::normal,
+        PresentationOptions options = {})
+        : frame_(frame), request_(request), state_(state), map_(map), palette_(palette),
+          presenter_(frame.pixels, alpha, AlphaDestination::ram, frame.size, frame.raster.get(),
+                     {options.hud_scale, 0, 0, 0, 0, OverlayLayout::anchored}),
+          markers_(markers), alpha_(alpha), options_(options) {
         for (auto id : {strings_id, icons_id, energy_id, font_id, widths_id, map_dial_id, map_shell_id, map_arrow_id}) {
             resources_.emplace(id, globals.load(id));
         }
@@ -96,11 +101,15 @@ public:
                 score << '-';
             }
             score << std::setw(value < 0 ? score_digits - 1 : score_digits) << std::setfill('0') << (value < 0 ? -value : value);
-            text(score.str(), 310, 370, Align::right);
+            text(score.str(), 310, 400 - 30 * options_.text_scale / full_presentation_intensity,
+                 Align::right);
             energy();
         }
         constexpr std::uint32_t title_updates = 80;
-        if (state_.tick < title_updates) { text(string(200, request_.level), 160, 10, Align::center); }
+        if (state_.tick < title_updates) {
+            const int available = 2 * (160 - 64 * options_.hud_scale / full_presentation_intensity - 8);
+            text(string(200, request_.level), 160, 10, Align::center, available);
+        }
         frame_.stats_pixels = frame_.pixels;
         minimap();
     }
@@ -116,19 +125,37 @@ public:
 private:
     void inventory() const {
         const auto& weapon = state_.weapons;
+        AlphaPresenter presenter(frame_.pixels, alpha_, AlphaDestination::ram, frame_.size,
+                                 frame_.raster.get(),
+                                 {options_.hud_scale, 0, 400, 0, 0, OverlayLayout::anchored});
         const int selected = weapon.requested;
-        presenter_.draw(resource(icons_id), 4, 354, selected == no_entity ? 0 : selected + 1);
+        presenter.draw(resource(icons_id), 4, 354, selected == no_entity ? 0 : selected + 1);
         if (selected == no_entity) { return; }
         std::ostringstream ammunition;
         ammunition << 'x' << std::setw(2) << std::setfill('0') << weapon.ammunition.at(selected);
-        text(ammunition.str(), 30, 354, Align::left);
-        text(string(100, selected), 30, 372, Align::left);
+        const int label_x = 30 * options_.hud_scale / full_presentation_intensity;
+        const int label_y =
+            400 - 46 * std::max(options_.hud_scale, options_.text_scale) / full_presentation_intensity;
+        const int score_left =
+            310 - text_width("0000000") * options_.text_scale / full_presentation_intensity;
+        const int available = score_left - label_x - 8;
+        text(ammunition.str(), label_x, label_y, Align::left, available);
+        text(string(100, selected), label_x, label_y + 18 * options_.text_scale / full_presentation_intensity,
+             Align::left, available);
+        constexpr int original_inventory_rows = 6;
+        int visible = original_inventory_rows;
+        if (options_.hud_scale != full_presentation_intensity) {
+            const int map_bottom = 120 * options_.hud_scale / full_presentation_intensity + 8;
+            const int minimum_y = 400 + (map_bottom - 400) * full_presentation_intensity / options_.hud_scale;
+            visible = std::clamp((309 - minimum_y) / 40 + 1, 1, original_inventory_rows);
+        }
         int y = 309, count = 0;
         for (int i = 1; i < 20; ++i) {
             const int slot = (selected + i) % 20;
             if (slot == 9 || slot == 19 || weapon.ammunition[slot] <= 0) { continue; }
-            if (count <= 5) {
-                presenter_.draw(resource(icons_id), 4, y, count == 5 ? 21 : slot + 1, AlphaIntensity::half);
+            if (count < visible) {
+                presenter.draw(resource(icons_id), 4, y, count == visible - 1 ? 21 : slot + 1,
+                               AlphaIntensity::half);
                 y -= 40;
             }
             ++count;
@@ -160,11 +187,23 @@ private:
         return character + (pages.at(request_.language) - '0') * 128;
     }
 
-    void text(const std::string& value, int x, int y, Align alignment) const {
+    int text_width(const std::string& value) const {
         int width = 0;
         for (unsigned char character : value) {
             width += static_cast<int>(word(resource(widths_id), glyph(character) * 4));
         }
+        return width;
+    }
+
+    void text(const std::string& value, int x, int y, Align alignment, int available = image_width) const {
+        const int width = text_width(value);
+        int scale = options_.text_scale;
+        if ((options_.hud_scale != full_presentation_intensity || scale != full_presentation_intensity) &&
+            width > 0) {
+            scale = std::min(scale, std::max(1, available * full_presentation_intensity / width));
+        }
+        AlphaPresenter presenter(frame_.pixels, alpha_, AlphaDestination::ram, frame_.size,
+                                 frame_.raster.get(), {scale, x, y, 0, 0, OverlayLayout::anchored});
         if (alignment == Align::center) {
             x -= width / 2;
         } else if (alignment == Align::right) {
@@ -172,12 +211,15 @@ private:
         }
         for (unsigned char character : value) {
             const auto index = glyph(character);
-            presenter_.draw(resource(font_id), x, y, index);
+            presenter.draw(resource(font_id), x, y, index);
             x += static_cast<int>(word(resource(widths_id), index * 4));
         }
     }
 
     void energy() const {
+        AlphaPresenter presenter(frame_.pixels, alpha_, AlphaDestination::ram, frame_.size,
+                                 frame_.raster.get(),
+                                 {options_.hud_scale, 312, 0, 0, 0, OverlayLayout::anchored});
         const auto& bytes = resource(energy_id);
         if (bytes.size() < energy_frame_bytes) {
             throw std::runtime_error("Truncated energy bar");
@@ -188,7 +230,8 @@ private:
         for (std::size_t plane = 0; plane < plane_count; ++plane) {
             for (std::size_t row = 0; row < energy_rows; ++row) {
                 for (std::size_t column = 0; column < energy_columns; ++column) {
-                    presenter_.blend(292 + static_cast<int>(column * plane_count + plane), 10 + static_cast<int>(row), bytes[cursor++]);
+                    presenter.blend(292 + static_cast<int>(column * plane_count + plane),
+                                    10 + static_cast<int>(row), bytes[cursor++]);
                 }
             }
         }
@@ -198,7 +241,7 @@ private:
         if (x < 0 || x >= static_cast<int>(image_width) || y < 0 || y >= static_cast<int>(image_height)) {
             return;
         }
-        frame_.pixels[y * image_width + x] = palette_.at(palette_bytes + colour);
+        presenter_.put(x, y, palette_.at(palette_bytes + colour));
     }
 
     void pair(int x, int y, std::uint32_t colour) const {
@@ -208,23 +251,7 @@ private:
 
     void minimap() {
         const auto& player = entities_.at(state_.player)->words;
-        int heading = state_.objective_heading;
-        if (state_.objective_targets.empty()) {
-            heading += 8;
-        } else {
-            const auto& objective = entities_.at(state_.objective_targets.front().entity)->words;
-            const int dx = shift(objective[7] - player[7], 8), dz = shift(objective[9] - player[9], 8);
-            int best = -99999999;
-            constexpr int candidate_offsets[]{0, -4, 4, -170, 170};
-            for (int i = 0; i < 5; ++i) {
-                const auto candidate = heading + candidate_offsets[i];
-                const auto product = sine(candidate) * dx + cosine(candidate) * dz;
-                if (product > best) {
-                    best = product;
-                    heading = candidate + (i == 3 ? 162 : i == 4 ? -162 : 0);
-                }
-            }
-        }
+        const int heading = hud_objective_heading(state_);
         frame_.objective_heading = heading;
         const int yaw = player[13] & 508;
         const int s = sine(yaw), c = cosine(yaw);
@@ -239,7 +266,7 @@ private:
             for (int row = 0; row < map_columns[x].count; ++row) {
                 source += delta;
                 const auto address = ((source >> 23) & 511) * map_side + ((source >> 7) & 511);
-                frame_.pixels[(map_columns[x].skip + row) * image_width + x] = map_.at(address);
+                presenter_.put(static_cast<int>(x), map_columns[x].skip + row, map_.at(address));
             }
         }
         std::vector<const EntityState*> markers;
@@ -303,21 +330,52 @@ private:
     const std::vector<std::uint8_t>& palette_;
     AlphaPresenter presenter_;
     MapMarkers markers_;
+    const std::vector<std::uint8_t>& alpha_;
+    PresentationOptions options_;
     std::map<std::uint32_t, std::vector<std::uint8_t>> resources_;
     std::map<int, const EntityState*> entities_;
 };
 
 }
 
+int hud_objective_heading(const MissionState& state) {
+    const auto entity = [&](int slot) -> const EntityState& {
+        const auto found = std::find_if(state.entities.begin(),state.entities.end(),[slot](const auto& actor) { return actor.slot == slot; });
+        if (found == state.entities.end()) { throw std::runtime_error("HUD references an absent actor"); }
+        return *found;
+    };
+    const auto& player = entity(state.player).words;
+    int heading = state.objective_heading;
+    if (state.objective_targets.empty()) {
+        heading += 8;
+    } else {
+        const auto& objective = entity(state.objective_targets.front().entity).words;
+        const int dx = shift(objective[7] - player[7], 8), dz = shift(objective[9] - player[9], 8);
+        int best = -99999999;
+        constexpr int candidate_offsets[]{0, -4, 4, -170, 170};
+        for (int i = 0; i < 5; ++i) {
+            const auto candidate = heading + candidate_offsets[i];
+            const auto product = sine(candidate) * dx + cosine(candidate) * dz;
+            if (product > best) {
+                best = product;
+                heading = candidate + (i == 3 ? 162 : i == 4 ? -162 : 0);
+            }
+        }
+    }
+    return heading;
+}
+
 void draw_initial_hud(MissionFrame& frame, const Archive& globals, const FrontendState& request,
                       const MissionState& state, const std::vector<std::uint8_t>& map,
-                      const std::vector<std::uint8_t>& alpha, const std::vector<std::uint8_t>& palette, MapMarkers markers) {
-    Hud(frame, globals, request, state, map, alpha, palette, markers).draw();
+                      const std::vector<std::uint8_t>& alpha, const std::vector<std::uint8_t>& palette,
+                      MapMarkers markers, PresentationOptions options) {
+    Hud(frame, globals, request, state, map, alpha, palette, markers, options).draw();
 }
 
 void draw_debug_coordinates(MissionFrame& frame, const Archive& globals, const MissionState& state,
-                            const std::vector<std::uint8_t>& alpha, int counter) {
-    Hud(frame,globals,{},state,{},alpha,{}).debug_coordinates(counter);
+                            const std::vector<std::uint8_t>& alpha, int counter,
+                            PresentationOptions options) {
+    Hud(frame, globals, {}, state, {}, alpha, {}, MapMarkers::normal, options).debug_coordinates(counter);
 }
 
 }

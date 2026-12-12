@@ -1,5 +1,7 @@
 #pragma once
 
+#include "state_archive.hpp"
+
 #include "clock.hpp"
 #include <stdexcept>
 
@@ -16,6 +18,11 @@ public:
         }
     }
 
+    void checkpoint(StateArchive& archive) {
+        archive(message_us_, bios_us_);
+        StateArchive::require(message_us_ < message_period_us && bios_us_ < bios_period_us,
+                              "Invalid suspended timer phase");
+    }
     std::uint64_t interrupt() {
         // Charges include decoded scalar/REP instructions and ISA port delays
         // for the pinned DOS/4GW entry, API_timer and ordinary BIOS paths.

@@ -1,5 +1,11 @@
 #include "swiv3d/mission.hpp"
+#include "state_types.hpp"
+#include "suspend.hpp"
+#include "combat_effects.hpp"
+#include "combat_lighting.hpp"
+#include "asset_pack_render.hpp"
 #include "mission_render.hpp"
+#include "motion.hpp"
 #include "hud.hpp"
 #include "flight.hpp"
 #include "combat.hpp"
@@ -77,6 +83,55 @@ std::size_t cell(const EntityState& entity) {
 
 class Mission::Impl {
 public:
+    void lighting_checkpoint(detail::StateArchive& archive) {
+        lighting_.checkpoint(archive);
+    }
+    void effects_checkpoint(detail::StateArchive& archive) {
+        effects_.checkpoint(archive);
+    }
+    FrontendState request() const {
+        return request_;
+    }
+    void checkpoint(detail::StateArchive& archive, const Archive& globals) {
+        archive(request_, state_, initial_state_, camera_, previous_camera_, presented_hits_, debug_markers_,
+                mission_menu_yaw_, outcome_tick_, results_active_, frame_counter_reset_pending_, menu_phase_,
+                pilot_menu_yaw_, controller_menu_yaw_, main_menu_yaw_, level_menu_yaw_, submenu_yaw_);
+        detail::checkpoint_delta(archive, bytes_, initial_bytes_);
+        bool cached = raster_assets_ != nullptr;
+        archive(cached);
+        if (cached) {
+            auto assets = archive.loading()
+                              ? std::make_shared<detail::RasterAssets>(
+                                    *detail::make_raster_assets(initial_bytes_, directory_, &globals))
+                              : std::make_shared<detail::RasterAssets>(*raster_assets_);
+            detail::checkpoint_delta(archive, assets->level, initial_bytes_);
+            if (archive.loading()) {
+                raster_assets_ = std::move(assets);
+            }
+        } else if (archive.loading()) {
+            raster_assets_.reset();
+            pack_assets_.reset();
+            pack_identity_.reset();
+            pack_base_.reset();
+        }
+        bool combat = combat_ != nullptr;
+        archive(combat);
+        if (archive.loading()) {
+            detail::validate_suspended_mission(state_);
+            detail::validate_suspended_mission(initial_state_);
+            entity_indices_.clear();
+            for (std::size_t index = 0; index < state_.entities.size(); ++index) {
+                entity_indices_.emplace(state_.entities[index].slot, index);
+            }
+            combat_.reset();
+            if (combat) {
+                ensure_combat();
+            }
+        }
+        if (combat) {
+            combat_->checkpoint(archive);
+        }
+    }
     Impl(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals)
         : request_(request) {
         state_.score = i32(profile(), 40);
@@ -132,6 +187,9 @@ public:
     }
 
     MissionState state() const { return state_; }
+    FlightState controls() const {
+        return state_.flight;
+    }
 
     MissionResult result() const {
         if (state_.phase == MissionPhase::playing) { throw std::runtime_error("Mission has no result"); }
@@ -320,14 +378,18 @@ public:
             for (auto& axis : state_.flight.axes) { if (axis > -26 && axis < 26) { axis = 0; } }
         }
         ensure_combat();
+        lighting_.advance();
+        effects_.advance([this](int x, int z) { return height(x, z); });
         combat_->advance(keys);
         detail::advance_messages(state_);
-        if (state_.camera_jump) { camera_ = {}; state_.camera_jump = false; }
+        if (state_.camera_jump) { camera_ = {}; previous_camera_ = {}; state_.camera_jump = false; }
         if (results_active_ || entity(state_.player).words[26] == static_cast<int>(Behavior::demo_helicopter)) { ++camera_.yaw; }
         if (state_.phase != MissionPhase::playing && outcome_tick_ == 0) { outcome_tick_ = state_.tick; }
     }
 
     void advance_flight(const KeyboardState& keys) {
+        lighting_.advance();
+        effects_.advance([this](int x, int z) { return height(x, z); });
         auto& player = entity(state_.player);
         const int cell_x = asr(player.words[7], 17), cell_z = asr(player.words[9], 17);
         std::vector<std::size_t> execution;
@@ -371,28 +433,64 @@ public:
     }
 
     MissionFrame render(const Archive& globals, RenderTiming timing) {
+        const bool commit = timing.pass == RenderPass::commit;
+        MissionState visual;
+        auto visual_camera = camera_;
+        const auto* state = &state_;
+        auto* camera = &camera_;
+        if (commit) {
+            previous_camera_ = camera_;
+        } else {
+            visual = detail::interpolate_motion(timing.previous_state ? *timing.previous_state : state_, state_,
+                                                 timing.interpolation, presented_hits_);
+            visual_camera = timing.previous_state ? detail::interpolate_camera(previous_camera_, camera_, timing.interpolation) : camera_;
+            state = &visual;
+            camera = &visual_camera;
+        }
         const auto map_markers = debug_markers_ ? detail::MapMarkers::debug : detail::MapMarkers::normal;
-        auto frame = detail::render_mission(state_, request_, bytes_, directory_,
-            [this](int x, int z) { return height(x, z); }, &globals, &camera_, timing,
-            [this](int x, int z) { return surface_height(x, z); });
+        if ((timing.output == RenderOutput::commands || timing.fog == DistanceFog::on ||
+             timing.combat_effects != CombatEffectQuality::original ||
+             timing.lighting != LightingQuality::off) &&
+            !raster_assets_) {
+            raster_assets_ = detail::make_raster_assets(bytes_,directory_,&globals);
+        }
+        auto assets = raster_assets_;
+        if (timing.scenery != SceneryQuality::original && timing.output != RenderOutput::feedback) {
+            const auto pack = timing.asset_pack ? timing.asset_pack : AssetPack::trees();
+            if (!pack_assets_ || pack_identity_ != pack || pack_base_ != raster_assets_) {
+                auto base = raster_assets_ ? raster_assets_
+                                           : detail::make_raster_assets(bytes_, directory_, &globals);
+                std::array<std::uint8_t, palette_bytes> palette{};
+                const auto colours = resource(11003);
+                std::copy_n(colours.begin(), palette.size(), palette.begin());
+                pack_assets_ = detail::make_pack_assets(*base, *pack, request_.level_file, palette);
+                pack_identity_ = pack;
+                pack_base_ = raster_assets_;
+            }
+            assets = pack_assets_;
+        }
+        auto frame = detail::render_mission(
+            *state, request_, bytes_, directory_, [this](int x, int z) { return height(x, z); }, &globals,
+            camera, timing, [this](int x, int z) { return surface_height(x, z); }, assets, &effects_,
+            &lighting_);
         // The original samples these keys after drawing this camera.
         constexpr int camera_step = 6;
-        if (timing.cheats_unlocked) {
+        if (commit && timing.cheats_unlocked) {
             if (timing.shortcut_keys[0x3f]) { camera_.yaw += camera_step; }
             if (timing.shortcut_keys[0x40]) { camera_.yaw -= camera_step; }
             if (timing.shortcut_keys[0x41]) { camera_.pitch += camera_step; }
             if (timing.shortcut_keys[0x42]) { camera_.pitch -= camera_step; }
         }
-        if (timing.overlays == OverlayMode::mission && state_.finish == FinishKind::none) {
+        if (commit && timing.overlays == OverlayMode::mission && state_.finish == FinishKind::none) {
             if (timing.cheats_unlocked && timing.shortcut_keys[0x3e]) { camera_.hold_position = true; debug_markers_ = true; }
             if (timing.shortcut_keys[0x3d]) { debug_markers_ = false; }
         }
-        frame.camera_controls = {camera_.hold_position ? 1 : 0,camera_.yaw,camera_.pitch,550};
+        frame.camera_controls = {camera->hold_position ? 1 : 0,camera->yaw,camera->pitch,550};
         if (timing.overlays != OverlayMode::none) {
             const int target_slot = entity(state_.player).words[22];
             const auto target = std::find_if(state_.entities.begin(), state_.entities.end(),
                 [&](const auto& actor) { return actor.slot == target_slot; });
-            if (target != state_.entities.end() && (target->words[1] & 0x2000) != 0 && !state_.objective_targets.empty()) {
+            if (commit && target != state_.entities.end() && (target->words[1] & 0x2000) != 0 && !state_.objective_targets.empty()) {
                 const auto found = std::find_if(state_.objective_targets.begin(), state_.objective_targets.end(),
                     [&](const auto& objective) { return objective.entity == target_slot && objective.priority == state_.objective_targets.front().priority; });
                 if (found != state_.objective_targets.end()) {
@@ -401,22 +499,35 @@ public:
                     state_.objective_targets.insert(state_.objective_targets.begin(), objective);
                 }
             }
-            detail::draw_initial_hud(frame, globals, request_, state_, resource(103), resource(108), resource(11003),
-                                     map_markers);
-            state_.objective_heading = frame.objective_heading;
+            if (timing.output == RenderOutput::feedback) { frame.objective_heading = detail::hud_objective_heading(*state); }
+            else {
+                detail::draw_initial_hud(frame, globals, request_, *state, resource(103), resource(108),
+                                         resource(11003), map_markers, timing.presentation);
+            }
+            if (commit) { state_.objective_heading = frame.objective_heading; }
         }
-        for (auto slot : frame.consumed_hits) {
-            const auto found = std::find_if(state_.entities.begin(), state_.entities.end(),
-                [slot](const auto& actor) { return actor.slot == slot; });
-            if (found != state_.entities.end()) { found->words[1] &= 0xdffff; }
+        if (commit) {
+            presented_hits_ = frame.consumed_hits;
+            for (auto slot : frame.consumed_hits) {
+                const auto found = std::find_if(state_.entities.begin(), state_.entities.end(),
+                    [slot](const auto& actor) { return actor.slot == slot; });
+                if (found != state_.entities.end()) { found->words[1] &= 0xdffff; }
+            }
         }
-        if (timing.overlays == OverlayMode::mission || entity(state_.player).words[26] == static_cast<int>(Behavior::demo_helicopter)) {
+        if (commit && (timing.overlays == OverlayMode::mission || entity(state_.player).words[26] == static_cast<int>(Behavior::demo_helicopter))) {
             // The live mission loop drains timer messages after this render.
             frame_counter_reset_pending_ = true;
             if (timing.counter_reset == FrameCounterReset::render_end) { finish_event_loop(); }
         }
-        detail::draw_messages(frame,state_,request_,globals,resource(11003));
-        if (timing.debug_controls) { detail::draw_debug_coordinates(frame,globals,state_,resource(108),timing.debug_counter); }
+        if (timing.output != RenderOutput::feedback) {
+            detail::draw_messages(frame, *state, request_, globals, resource(11003),
+                                  timing.presentation.text_scale);
+            if (timing.debug_controls) {
+                detail::draw_debug_coordinates(frame, globals, state_, resource(108), timing.debug_counter,
+                                               timing.presentation);
+            }
+        }
+        if (frame.raster) { frame.raster->finish(); }
         return frame;
     }
 
@@ -433,7 +544,11 @@ private:
         const auto game_counter = state_.game_counter;
         const auto weapon_progress = state_.weapons.progress;
         combat_.reset();
+        effects_ = {};
+        lighting_ = {};
         camera_ = {};
+        previous_camera_ = {};
+        presented_hits_.clear();
         outcome_tick_ = 0;
         results_active_ = false;
         frame_counter_reset_pending_ = false;
@@ -442,6 +557,10 @@ private:
         state_.game_counter = game_counter;
         state_.weapons.progress = weapon_progress;
         bytes_ = initial_bytes_;
+        raster_assets_.reset();
+        pack_assets_.reset();
+        pack_identity_.reset();
+        pack_base_.reset();
         entity_indices_.clear();
         for (std::size_t i = 0; i < state_.entities.size(); ++i) { entity_indices_.emplace(state_.entities[i].slot, i); }
     }
@@ -998,12 +1117,27 @@ private:
 
     void ensure_combat() {
         if (!combat_) {
-            combat_ = std::make_unique<detail::Combat>(state_,
-                [this](int x, int z) { return height(x, z); },
+            combat_ = std::make_unique<detail::Combat>(
+                state_, [this](int x, int z) { return height(x, z); },
                 [this](std::uint32_t id) { return resource(id); },
                 [this](const EntityState& actor, int size) { deform(actor, size); },
                 [this](int x, int z) { return surface_height(x, z); }, std::nullopt,
-                [this](int model,int bound) { set_model_bound(model,bound); });
+                [this](int model, int bound) { set_model_bound(model, bound); },
+                [this](const EntityState& actor, Behavior behavior) {
+                    std::array<std::int32_t, 3> position{actor.words[7], actor.words[8], actor.words[9]};
+                    if (behavior == Behavior::ground_explosion) {
+                        position[1] = height(position[0], position[2]);
+                    }
+                    const unsigned scale =
+                        behavior == Behavior::ground_explosion
+                            ? static_cast<unsigned>(std::clamp(actor.words[19] - 899, 1, 3))
+                            : 1;
+                    effects_.emit(behavior, position, scale);
+                    lighting_.emit(behavior, position, scale);
+                },
+                [this](const EntityState& actor) {
+                    lighting_.muzzle({actor.words[7], actor.words[8], actor.words[9]});
+                });
         }
     }
 
@@ -1019,7 +1153,13 @@ private:
     MissionState initial_state_;
     std::vector<std::uint8_t> initial_bytes_;
     std::unique_ptr<detail::Combat> combat_;
-    detail::Camera camera_;
+    detail::CombatEffects effects_;
+    detail::CombatLighting lighting_;
+    detail::Camera camera_, previous_camera_;
+    std::shared_ptr<const detail::RasterAssets> raster_assets_;
+    std::shared_ptr<const detail::RasterAssets> pack_assets_, pack_base_;
+    std::shared_ptr<const AssetPack> pack_identity_;
+    std::vector<std::int32_t> presented_hits_;
     bool debug_markers_ = false;
     std::optional<int> mission_menu_yaw_;
     std::uint32_t outcome_tick_ = 0;
@@ -1035,7 +1175,22 @@ private:
 Mission::Mission(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals)
     : impl_(std::make_unique<Impl>(level, request, configuration, globals)) {}
 Mission::~Mission() = default;
+void Mission::lighting_checkpoint(detail::StateArchive& archive) {
+    impl_->lighting_checkpoint(archive);
+}
+void Mission::effects_checkpoint(detail::StateArchive& archive) {
+    impl_->effects_checkpoint(archive);
+}
+void Mission::checkpoint(detail::StateArchive& archive, const Archive& globals) {
+    impl_->checkpoint(archive, globals);
+}
+FrontendState Mission::request() const {
+    return impl_->request();
+}
 MissionState Mission::state() const { return impl_->state(); }
+FlightState Mission::controls() const {
+    return impl_->controls();
+}
 MissionResult Mission::result() const { return impl_->result(); }
 std::vector<SoundEvent> Mission::take_sound_events() { return impl_->take_sound_events(); }
 void Mission::begin_results() { impl_->begin_results(); }

@@ -32,9 +32,11 @@ std::size_t cell(const EntityState& actor) { return (shift(actor.words[7], 17) &
 }
 
 Combat::Combat(MissionState& state, Height height, Resource resource, Deform deform, Height surface,
-               std::optional<CraftKind> initial_craft, ModelBounds bounds)
+               std::optional<CraftKind> initial_craft, ModelBounds bounds, VisualEffect effect,
+               MuzzleFlash muzzle)
     : state_(state), height_(std::move(height)), surface_(surface ? std::move(surface) : height_),
-      resource_(std::move(resource)), deform_(std::move(deform)), model_bounds_(std::move(bounds)) {
+      resource_(std::move(resource)), deform_(std::move(deform)), model_bounds_(std::move(bounds)),
+      visual_effect_(std::move(effect)), muzzle_flash_(std::move(muzzle)) {
     indices_.fill(-1);
     state_.entities.reserve(object_slots + 1);
     for (std::size_t i = 0; i < state_.entities.size(); ++i) {
@@ -47,6 +49,23 @@ Combat::Combat(MissionState& state, Height height, Resource resource, Deform def
 }
 
 EntityState& Combat::entity(int slot) { return state_.entities.at(indices_.at(slot)); }
+
+void Combat::checkpoint(StateArchive& archive) {
+    archive(active_regions_, free_, nodes_, debris_models_, debris_cursors_, previous_keys_,
+            booster_control_);
+    if (archive.loading()) {
+        indices_.fill(-1);
+        for (std::size_t index = 0; index < state_.entities.size(); ++index) {
+            indices_.at(state_.entities[index].slot) = static_cast<int>(index);
+        }
+        std::array<bool, object_slots + 1> used{};
+        for (int slot : free_) {
+            StateArchive::require(slot >= 0 && slot < static_cast<int>(object_slots) && !used.at(slot),
+                                  "Invalid suspended free pool");
+            used[slot] = true;
+        }
+    }
+}
 
 void Combat::apply_cheat(int action) {
     if (action < 0) { return; }
@@ -98,6 +117,13 @@ int Combat::bound(int model) {
     return model == 0 || model >= effect_model ? 100 : word(resource_(10000 + model), 12);
 }
 
+void Combat::fired(const EntityState& actor) {
+    ++state_.shots;
+    if (muzzle_flash_) {
+        muzzle_flash_(actor);
+    }
+}
+
 void Combat::effect(EntityState& actor, Behavior behavior, int frame) {
     const int model = behavior == Behavior::aircraft_explosion ? 11002 : behavior == Behavior::smoker || behavior == Behavior::smoke ? 11004 :
                       behavior == Behavior::explosion ? 11003 : 11000;
@@ -106,6 +132,9 @@ void Combat::effect(EntityState& actor, Behavior behavior, int frame) {
     result.words[20] = frame;
     if (behavior == Behavior::explosion) { sound(result, 1001); }
     if (behavior == Behavior::aircraft_explosion) { sound(result, 1003); }
+    if (visual_effect_) {
+        visual_effect_(result, behavior);
+    }
 }
 
 void Combat::smoke(EntityState& actor) {
@@ -115,6 +144,9 @@ void Combat::smoke(EntityState& actor) {
     result.words[11] = vector[1] + 500;
     result.words[12] = shift(vector[2], 4);
     result.words[20] = 46;
+    if (visual_effect_) {
+        visual_effect_(result, Behavior::smoke);
+    }
     state_.effects_phase = (state_.effects_phase + 1) & 255;
 }
 
@@ -234,6 +266,9 @@ EntityState& Combat::add_object(EntityState& actor, int flags, int health, int m
     w[7] = x; w[8] = height_(x, z) - word(resource_(10000 + model), 16) * 256; w[9] = z;
     w[16] = -1; w[19] = model; w[22] = result.slot; w[23] = result.slot;
     w[26] = static_cast<int>(behavior);
+    if (behavior == Behavior::ground_explosion && visual_effect_) {
+        visual_effect_(result, behavior);
+    }
     return result;
 }
 

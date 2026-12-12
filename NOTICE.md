@@ -21,3 +21,11 @@ includes the corresponding decoder source, local change notes and `COPYING`
 under `reimplementation/third_party/libsmacker`. In the Windows ZIP, that
 directory has a standalone CMake build for the x64 DLL. A user can replace
 the DLL with an interface-compatible build of the library.
+
+## SDL2
+
+Optional SDL2 host builds link against SDL2, Copyright (C) 1997-2026 Sam Lantinga
+and contributors, under the zlib license. SDL2 is available from
+https://www.libsdl.org/ and https://github.com/libsdl-org/SDL/tree/SDL2.
+Keep the matching SDL2 license with redistributed SDL2 libraries.
+The default Windows package uses the Win32 host.
