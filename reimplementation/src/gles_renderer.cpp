@@ -111,9 +111,12 @@ void main() {
     int shade=int(uint(vValue.z)+uint(vStep.z)*uint(row));
     ivec2 readPixel=pixel;
     if ((vState.w & 4) != 0) { readPixel.x=pixel.x-vBounds.x+vValue.x; }
-    uvec2 retained=texelFetch(backgroundData,readPixel,0).rg;
-    uint background=retained.r;
     int kind=vState.x, source=vState.y, table=vState.z;
+    // Opaque terrain and textured geometry need no background fetch.
+    bool blend=(kind>=4 && kind<=8) || (kind>=10 && kind<=13);
+    bool keepDepth=depthEnabled!=0 && vDepth.x==0;
+    uvec2 retained=(blend || keepDepth) ? texelFetch(backgroundData,readPixel,0).rg : uvec2(0u);
+    uint background=retained.r;
     uint result=0u, sampleValue=0u;
     if (kind == 0) {
         int address=int(((u >> 6) & 0x1f03fu)+(uint(v) & 4032u));
@@ -122,8 +125,8 @@ void main() {
     } else if (kind == 14) {
         int q=max(vValue.w+vStep.w*row,1), divisor=q*4;
         int nu=int(u),nv=v;
-        int x=nu>=0?nu/divisor:-((-nu+divisor-1)/divisor);
-        int y=nv>=0?nv/divisor:-((-nv+divisor-1)/divisor);
+        int x=nu>=0?nu/divisor:-1-((-1-nu)/divisor);
+        int y=nv>=0?nv/divisor:-1-((-1-nv)/divisor);
         int tile=clamp((source+table*row)/q,0,2047);
         int address=((tile<<6)&0x1f000)+(x&63)+((y&63)<<6);
         sampleValue=texel(waterBase+address);

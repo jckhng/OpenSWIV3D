@@ -1,3 +1,45 @@
+# OpenSWIV3D 0.1.0-alpha.8
+
+Windows x64 testing prerelease. Supply your own original SWIV 3D files.
+Use Play.cmd with the installed game directory and optionally its CD CUE.
+Keep backups of existing pilots and settings before testing.
+
+## Optional enhancements
+
+- Use the Native menu for independent music, effects and master levels,
+  fullscreen, smooth presentation, HUD and text sizes, and camera and flash controls.
+- Select 640x480, 1280x960 or 1280x720 widescreen, longer draw distances,
+  distance fog, combat effects, warm lighting and textured replacement trees.
+- Load an external scenery pack at launch. Resume keeps the selected pack.
+- Suspend a mission and resume it after restarting the game. This slot is
+  separate from the original pilot checkpoint used by Continue.
+- Build the optional SDL2 host with OpenGL ES on Linux for controller
+  configuration and handheld testing.
+
+Original settings remain the defaults. Gameplay retains its original tick
+rate. The renderer now caches terrain lookups, avoids unused depth work,
+expands the palette once per software frame and reduces GLES batch overhead.
+
+## Test scope and open checks
+
+The candidate targets Windows x64. Automated checks cover software and
+offscreen GLES rendering, recorded DOS frames, controlled audio, settings,
+suspend and resume, save and reload, Continue from a supplied checkpoint,
+and death and retry. Validation uses selected scenes and scripted inputs.
+
+Earned first-mission clearance and uninterrupted completion of all 17
+missions with normal inventory remain unverified. Timing varies with the
+host. Smooth mode targets 60 fps and can miss frames. Physical controllers,
+a clean Windows installation and H700/muOS hardware require further testing.
+Keep the experimental handheld test kit separate from the Windows release.
+
+## Candidate files
+
+- `OpenSWIV3D-0.1.0-alpha.8-windows-x64.zip`
+- `OpenSWIV3D-0.1.0-alpha.8-source.zip`
+- `SHA256SUMS.txt`
+- `release-index.json`
+
 # OpenSWIV3D 0.1.0-alpha.7
 
 Prepared on 15 November 2026 as a public Windows x64 testing alpha.

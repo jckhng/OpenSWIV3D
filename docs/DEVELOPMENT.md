@@ -112,10 +112,11 @@ The archives include license notices and corresponding decoder source.
 Review staged files and Git history for imported resources, personal paths
 and local configuration before pushing the repository.
 
-For the alpha.7 baseline, prepare tag `v0.1.0-alpha.7` and a GitHub prerelease titled
-`OpenSWIV3D 0.1.0-alpha.7`, using CHANGELOG.md as the release description.
+For alpha.8, prepare tag `v0.1.0-alpha.8` and a GitHub prerelease titled
+`OpenSWIV3D 0.1.0-alpha.8`, using CHANGELOG.md as the release description.
 Attach the two ZIPs, SHA256SUMS.txt and release-index.json from the reviewed commit. Check their
 hashes against the prepared release before publication. GitHub-generated
-source archives come from the committed tree.
+source archives come from the committed tree. Keep the H700 diagnostic
+kit separate while physical testing is pending.
 
 Public testing should retain the open checks listed in CHANGELOG.md.

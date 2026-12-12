@@ -19,7 +19,16 @@ RasterScene::RasterScene(FrameSize size, std::shared_ptr<const RasterAssets> ass
         throw std::runtime_error("Invalid raster scene");
     }
     written_.resize(static_cast<std::size_t>(size.width) * size.height);
-    spans_.reserve(size.width * 32);
+    // A 640-wide mission commonly emits around 30,000 spans, plus optional sidecars.
+    constexpr std::size_t spans_per_column = 48;
+    const auto capacity = size.width * spans_per_column;
+    spans_.reserve(capacity);
+    if (depth_mode_ == RasterDepthMode::camera) {
+        depths_.reserve(capacity);
+    }
+    if (light_mode_ == RasterLightMode::warm) {
+        lights_.reserve(capacity);
+    }
 }
 
 RasterRect RasterScene::clipped(RasterRect rectangle) const {
@@ -33,7 +42,6 @@ RasterRect RasterScene::clipped(RasterRect rectangle) const {
 }
 
 bool RasterScene::overlaps(RasterRect rectangle) const {
-    rectangle = clipped(rectangle);
     for (int y = rectangle.y; y < rectangle.y + rectangle.height; ++y) {
         for (int x = rectangle.x; x < rectangle.x + rectangle.width; ++x) {
             if (written_[static_cast<std::size_t>(y) * size_.width + x] == generation_) {
@@ -45,7 +53,6 @@ bool RasterScene::overlaps(RasterRect rectangle) const {
 }
 
 void RasterScene::mark(RasterRect rectangle) {
-    rectangle = clipped(rectangle);
     for (int y = rectangle.y; y < rectangle.y + rectangle.height; ++y) {
         std::fill_n(written_.begin() + static_cast<std::size_t>(y) * size_.width + rectangle.x, rectangle.width,
                     generation_);
@@ -53,7 +60,6 @@ void RasterScene::mark(RasterRect rectangle) {
 }
 
 void RasterScene::include(RasterRect rectangle) {
-    rectangle = clipped(rectangle);
     if (rectangle.width == 0 || rectangle.height == 0) {
         return;
     }
@@ -77,7 +83,7 @@ void RasterScene::finish() {
     pending_ = {};
     pending_.first = spans_.size();
     if (++generation_ == 0) {
-        std::fill(written_.begin(), written_.end(), 0);
+        std::fill(written_.begin(), written_.end(), std::uint16_t{0});
         generation_ = 1;
     }
 }
@@ -98,19 +104,20 @@ void RasterScene::append(RasterSpan span, RasterDepth depth, RasterLight light) 
     }
     const bool background =
         reads_background(span.operation) || (depth_mode_ == RasterDepthMode::camera && depth.value == 0);
-    auto source = destination;
-    if ((span.flags & raster_video_group) != 0) {
-        source.x = span.u;
-    }
+    const bool separate_source = (span.flags & raster_video_group) != 0 && span.u != span.x;
+    const auto source = separate_source ? clipped({span.u, span.y, span.width, span.height}) : area;
     if (pending_.count != 0 &&
-        (pending_.background != background || (background && (overlaps(destination) || overlaps(source))))) {
+        (pending_.background != background ||
+         (background && (overlaps(area) || (separate_source && overlaps(source)))))) {
         finish();
     }
     pending_.background = background;
-    include(destination);
+    include(area);
     if (background) {
-        include(source);
-        mark(destination);
+        if (separate_source) {
+            include(source);
+        }
+        mark(area);
     }
     spans_.push_back(span);
     if (light_mode_ == RasterLightMode::warm) {

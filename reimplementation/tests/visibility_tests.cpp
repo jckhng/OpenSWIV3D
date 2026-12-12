@@ -5,6 +5,7 @@
 #include "../src/state_types.hpp"
 #include "../src/suspend.hpp"
 #include <chrono>
+#include <climits>
 #include <fstream>
 #include <iostream>
 #include <numeric>
@@ -26,15 +27,21 @@ std::vector<std::uint8_t> state_bytes(MissionState state) {
 void units() {
     {
         const int near = terrain_reciprocal_scale / 256, far = terrain_reciprocal_scale / 1024;
-        const auto middle = terrain_sample(256 * far / 2, 0, 0, (near + far) / 2);
-        require((middle.address & 63) == 12 && middle.depth == 409,
+        const int middle = (near + far) / 2;
+        require((terrain_address(256 * far / 2, 0, 0, middle) & 63) == 12 && terrain_depth(middle) == 409,
                 "Terrain interpolation is affine instead of perspective-correct");
+        for (int divisor : {1, 4, 127, near, far, terrain_reciprocal_scale}) {
+            for (int value : {INT_MIN, -divisor - 1, -divisor, -divisor + 1, -1, 0, 1, divisor, INT_MAX}) {
+                const auto expected = value / divisor - (value % divisor < 0 ? 1 : 0);
+                require(terrain_quotient(value, divisor) == expected, "Terrain coordinate rounded toward zero");
+            }
+        }
         for (int row = 0; row < 96; ++row) {
-            const auto sampled = terrain_sample(62 * near - row * near / 8, 0, 1024 * near, near);
-            require((sampled.address & 0x1f000) == 0x10000,
+            const auto sampled = terrain_address(62 * near - row * near / 8, 0, 1024 * near, near);
+            require((sampled & 0x1f000) == 0x10000,
                     "Decreasing terrain U leaked into its material bank");
         }
-        require((terrain_sample(-4 * near, 0, 0, near).address & 63) == 63,
+        require((terrain_address(-4 * near, 0, 0, near) & 63) == 63,
                 "Terrain UVs failed across a negative map coordinate");
     }
     for (auto distance : {DrawDistance::original, DrawDistance::extended, DrawDistance::maximum}) {
@@ -68,6 +75,20 @@ void units() {
                 "Fog palette lost exact endpoints");
     }
     auto assets = std::make_shared<RasterAssets>();
+    RasterScene groups({8, 8}, assets);
+    groups.lookup({-1, 0, 3, 2}, 1, 0);
+    groups.lookup({6, 0, 3, 2}, 2, 0, 0);
+    groups.lookup({4, 0, 2, 2}, 3, 0);
+    groups.finish();
+    require(groups.batches().size() == 2 && groups.batches()[1].count == 2 &&
+                groups.batches()[1].bounds.x == 0 && groups.batches()[1].bounds.width == 8,
+            "Clipped video reads lost the preceding write or exceeded the framebuffer");
+    RasterScene rollover({2, 1}, assets);
+    for (unsigned i = 0; i < 65536; ++i) {
+        rollover.lookup({0, 0, 1, 1}, 1, 0);
+    }
+    rollover.finish();
+    require(rollover.batches().size() == 65536, "Wrapped raster generations merged dependent draws");
     RasterScene scene({8, 8}, assets, RasterDepthMode::camera);
     RasterSpan span;
     span.width = 4;

@@ -6,6 +6,21 @@
 
 namespace swiv3d::host {
 
+inline void expand_pixels(const MissionFrame& frame, std::vector<std::uint32_t>& pixels,
+                          std::uint32_t alpha) {
+    std::array<std::uint32_t, palette_bytes / 3> colours{};
+    const auto expand = [](std::uint32_t value) { return (value << 2) | (value >> 4); };
+    for (std::size_t i = 0; i < colours.size(); ++i) {
+        const auto offset = i * 3;
+        colours[i] = alpha | (expand(frame.palette[offset]) << 16) |
+                     (expand(frame.palette[offset + 1]) << 8) | expand(frame.palette[offset + 2]);
+    }
+    pixels.resize(frame.pixels.size());
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        pixels[i] = colours[frame.pixels[i]];
+    }
+}
+
 enum class InputMode { menu, gameplay, text, capture };
 
 enum class EscapeAction { quit, forward };

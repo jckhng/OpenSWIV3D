@@ -4,12 +4,51 @@
 #include "native_input.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <iterator>
 #include <iostream>
 #include <utility>
 
 namespace swiv3d::host {
 namespace {
+class FrameStats {
+public:
+    void presented(FrameSize size) {
+        if (!enabled_) {
+            return;
+        }
+        const auto now = Clock::now();
+        if (size.width != size_.width || size.height != size_.height || start_ == Clock::time_point{}) {
+            size_ = size;
+            start_ = previous_ = now;
+            count_ = 0;
+            return;
+        }
+        const auto gap = std::chrono::duration<double, std::milli>(now - previous_).count();
+        previous_ = now;
+        intervals_[count_++] = gap;
+        if (count_ < intervals_.size() && now - start_ < std::chrono::seconds(2)) {
+            return;
+        }
+        const auto seconds = std::chrono::duration<double>(now - start_).count();
+        std::sort(intervals_.begin(), intervals_.begin() + count_);
+        std::cout << "Present " << size.width << 'x' << size.height << " frames=" << count_
+                  << " fps=" << count_ / seconds << " p95_ms=" << intervals_[(count_ * 95 - 1) / 100]
+                  << " max_ms=" << intervals_[count_ - 1] << std::endl;
+        start_ = now;
+        count_ = 0;
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    const bool enabled_ = std::getenv("OPENSWIV3D_FRAME_STATS") != nullptr;
+    Clock::time_point start_{}, previous_{};
+    FrameSize size_{};
+    std::array<double, 240> intervals_{};
+    std::size_t count_ = 0;
+};
+
 struct Key {
     SDL_Scancode native;
     unsigned dos;
@@ -298,6 +337,7 @@ public:
             SDL_GL_GetDrawableSize(window_.get(), &width, &height);
             gpu_->present(width, height, options_.scaling);
             SDL_GL_SwapWindow(window_.get());
+            stats_.presented(frame.size);
             return;
         }
         if (frame.pixels.size() != static_cast<std::size_t>(frame.size.width) * frame.size.height) {
@@ -311,13 +351,7 @@ public:
             }
             texture_size_ = frame.size;
         }
-        pixels_.resize(frame.pixels.size());
-        for (std::size_t index = 0; index < pixels_.size(); ++index) {
-            const auto colour = frame.pixels[index] * 3;
-            const auto expand = [](unsigned value) { return (value << 2) | (value >> 4); };
-            pixels_[index] = 0xff000000U | (expand(frame.palette[colour]) << 16) |
-                             (expand(frame.palette[colour + 1]) << 8) | expand(frame.palette[colour + 2]);
-        }
+        expand_pixels(frame, pixels_, 0xff000000U);
         if (SDL_UpdateTexture(texture_.get(), nullptr, pixels_.data(), frame.size.width * sizeof(std::uint32_t)) != 0) {
             throw sdl_error("Cannot upload SDL2 frame");
         }
@@ -329,6 +363,7 @@ public:
         SDL_RenderClear(renderer_.get());
         SDL_RenderCopy(renderer_.get(), texture_.get(), nullptr, &destination);
         SDL_RenderPresent(renderer_.get());
+        stats_.presented(frame.size);
     }
 
 private:
@@ -497,6 +532,7 @@ private:
     std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer_{nullptr, SDL_DestroyRenderer};
     std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture_{nullptr, SDL_DestroyTexture};
     NativeOptions options_;
+    FrameStats stats_;
     FrameSize texture_size_{};
     std::vector<std::uint32_t> pixels_;
     NativeInput inputs_;

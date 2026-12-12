@@ -3,9 +3,10 @@
 OpenSWIV3D is an unofficial native reimplementation of the DOS version of
 SWIV 3D. It loads the game files from your own original installation.
 
-This development branch adds optional enhancements to the alpha.7 testing
-build. Original graphics and timing are the defaults. See [BUILDING.md](BUILDING.md)
-for build instructions and [CHANGELOG.md](CHANGELOG.md) for the alpha.7 baseline.
+Version 0.1.0-alpha.8 adds optional enhancements. Original graphics and
+timing are the defaults. See [BUILDING.md](BUILDING.md) for build instructions
+and [CHANGELOG.md](CHANGELOG.md) for the validation scope and limitations.
+The separate H700 test kit includes HANDHELD.md for device testing.
 
 ## Play on Windows
 
@@ -117,7 +118,7 @@ movement. Original-resolution rendering follows the recovered DOS raster path.
 
 Resolution and distance can be combined with Smooth (60 fps). Higher resolutions
 increase software-rendering cost. Start with 640x480 for the 60 fps target.
-Both 1280x720 and 1280x960 exceed that budget in measured software scenes.
+Both 1280x720 and 1280x960 can exceed that budget in demanding scenes.
 
 Native > Accessibility on Windows provides HUD and text sizes of 100%, 125%
 and 150%, plus camera motion and flash levels from 0% through 100%. SDL2 builds

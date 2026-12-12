@@ -292,6 +292,19 @@ launcher. An optional second argument supplies the CD CUE file.
 sh ./Play.sh /path/to/SWIV /path/to/swiv3d.cue
 ```
 
+For the optional device test kit, run the following from the source root.
+
+```sh
+python3 tools/package_alpha.py h700 --build-dir build-aarch64 --out-dir dist
+```
+
+The kit requires a matching AArch64 runtime. It includes the decoder source
+and a standalone CMake target. See HANDHELD.md in the kit. Set
+`OPENSWIV3D_FRAME_STATS=1` to log SDL present intervals. A report covers
+two seconds or 240 intervals, whichever comes first. A resolution change
+starts a new sample window. These are host presentation times, including
+swap waits, with no measurement of panel scanout.
+
 The launcher creates `userdata/settings.ini` from the H700 preset once and
 stores pilots in `userdata/SWIV.CFG`. The preset enables GLES, 640x480,
 smooth presentation, fullscreen and original draw distance. Edit that settings

@@ -1,4 +1,4 @@
-"""Prepare asset-free standalone source and Windows alpha archives."""
+"""Prepare asset-free standalone source, Windows and handheld test archives."""
 
 import argparse
 import hashlib
@@ -9,15 +9,20 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 TITLE = "OpenSWIV3D"
-VERSION = "0.1.0-alpha.7"
+VERSION = "0.1.0-alpha.8"
 DOCS = ("README.md", "BUILDING.md", "NOTICE.md", "TESTING.md", "LICENSE", "Play.cmd", "CHANGELOG.md")
 PLAYER_FILES = ("swiv3d_player.exe", "swiv3d_smacker.dll")
+HANDHELD_FILES = ("swiv3d_player", "libswiv3d_smacker.so")
+HANDHELD_PORT = ("Play.sh", "Test.sh", "h700.ini", "HANDHELD.md")
 REIMPLEMENTATION = Path("reimplementation")
 DECODER = REIMPLEMENTATION / "third_party/libsmacker"
 DECODER_FILES = ("README.md", "COPYING", "smacker.c", "smacker.h", "smk_malloc.h")
 DECODER_CMAKE = """cmake_minimum_required(VERSION 3.16)
 project(swiv3d_smacker LANGUAGES C)
 add_library(swiv3d_smacker SHARED smacker.c)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(swiv3d_smacker PRIVATE -fsigned-char)
+endif()
 set_target_properties(swiv3d_smacker PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 """
 
@@ -37,6 +42,9 @@ def archive(folder, path):
     with zipfile.ZipFile(path, "x") as output:
         for item in files:
             member = zipfile.ZipInfo(item.relative_to(folder.parent).as_posix())
+            if item.suffix == ".sh" or item.name == "swiv3d_player":
+                member.create_system = 3
+                member.external_attr = 0o100755 << 16
             output.writestr(member, item.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(path) as output:
         if output.testzip() is not None or len(output.namelist()) != len(files):
@@ -48,23 +56,25 @@ def archive(folder, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("source", "windows"))
+    parser.add_argument("kind", choices=("source", "windows", "h700"))
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--build-dir", type=Path, help="Directory containing the Release player and DLL")
+    parser.add_argument("--build-dir", type=Path, help="Directory containing the Release player and decoder library")
     args = parser.parse_args()
-    if (args.kind == "windows") != bool(args.build_dir):
-        parser.error("--build-dir is required for Windows packaging only")
+    if (args.kind != "source") != bool(args.build_dir):
+        parser.error("--build-dir is required for binary packaging only")
 
     name = f"{TITLE}-{VERSION}-{args.kind}"
     if args.kind == "windows":
         name += "-x64"
+    elif args.kind == "h700":
+        name += "-test"
     output = args.out_dir / name
     bundle = args.out_dir / (name + ".zip")
     if output.exists() or bundle.exists() or bundle.with_suffix(".zip.sha256").exists():
         parser.error("Release output must be fresh")
     docs = PROJECT / "release" if (PROJECT / "release").is_dir() else PROJECT
     output.mkdir(parents=True)
-    copy_files(docs, output, DOCS)
+    copy_files(docs, output, (name for name in DOCS if name != "Play.cmd" or args.kind != "h700"))
     copy_files(PROJECT, output, (
         "docs/DEVELOPMENT.md", "docs/RELEASE_AUDIT.md",
         "docs/enhancement-plan.json", "docs/ASSET_PACKS.md",
@@ -74,14 +84,19 @@ def main():
         copy_files(docs, output, (".gitignore", ".gitattributes"))
         copy_files(PROJECT, output, (REIMPLEMENTATION / "CMakeLists.txt", Path("tools/package_alpha.py")))
         copy_files(PROJECT, output, (
-            "reimplementation/cmake/aarch64-linux.cmake", "ports/linux/Play.sh", "ports/linux/h700.ini",
+            "reimplementation/cmake/aarch64-linux.cmake",
+            *("ports/linux/" + name for name in HANDHELD_PORT),
         ))
         sources = (path.relative_to(PROJECT) for subtree in ("src", "include", "tests")
                    for path in (PROJECT / REIMPLEMENTATION / subtree).rglob("*")
                    if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".hpp"})
         copy_files(PROJECT, output, sources)
     else:
-        copy_files(args.build_dir, output, PLAYER_FILES)
+        if args.kind == "h700":
+            copy_files(PROJECT / "ports/linux", output, HANDHELD_PORT)
+            copy_files(args.build_dir, output, HANDHELD_FILES)
+        else:
+            copy_files(args.build_dir, output, PLAYER_FILES)
         (output / DECODER / "CMakeLists.txt").write_text(DECODER_CMAKE, encoding="ascii")
     archive(output, bundle)
 

@@ -191,13 +191,7 @@ public:
         }
         info_.bmiHeader.biWidth = frame.size.width;
         info_.bmiHeader.biHeight = -frame.size.height;
-        pixels_.resize(frame.pixels.size());
-        const auto expand = [](std::uint32_t value) { return (value << 2) | (value >> 4); };
-        for (std::size_t i = 0; i < frame.pixels.size(); ++i) {
-            const auto index = frame.pixels[i] * 3;
-            pixels_[i] = (expand(frame.palette[index]) << 16) | (expand(frame.palette[index + 1]) << 8) |
-                         expand(frame.palette[index + 2]);
-        }
+        expand_pixels(frame, pixels_, 0);
         InvalidateRect(handle_, nullptr, FALSE);
         UpdateWindow(handle_);
     }

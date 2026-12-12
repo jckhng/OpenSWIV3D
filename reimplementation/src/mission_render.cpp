@@ -11,6 +11,7 @@
 #include <cmath>
 #include <list>
 #include <stdexcept>
+#include <utility>
 
 namespace swiv3d::detail {
 namespace {
@@ -124,6 +125,10 @@ public:
         validate_presentation_options(timing.presentation);
         presentation_ = timing.presentation;
         output_ = timing.output;
+        if (output_ != RenderOutput::feedback) {
+            terrain_bank_ = directory_.at(12000);
+            water_offset_ = terrain_bank_.offset + 0x8100;
+        }
         effect_quality_ = timing.combat_effects;
         effect_interpolation_ = timing.interpolation;
         fog_ = timing.fog;
@@ -352,7 +357,7 @@ public:
         std::copy(retained_->lock.begin(), retained_->lock.end(), frame_.target_markers.begin());
         std::copy(retained_->objective.begin(), retained_->objective.end(), frame_.target_markers.begin() + 3);
         if (frame_.raster) { frame_.raster->finish(); }
-        return frame_;
+        return std::move(frame_);
     }
 
 private:
@@ -384,7 +389,11 @@ private:
         for (int y = 0; y < frame_height_; ++y) {
             for (int x = 0; x < frame_width_; ++x) {
                 const auto offset = static_cast<std::size_t>(y) * frame_width_ + x;
-                const int level = fog_level(frame_.depth[offset], fog_range_, x, y);
+                const int depth = frame_.depth[offset];
+                if (depth <= fog_range_.start) {
+                    continue;
+                }
+                const int level = fog_level(depth, fog_range_, x, y);
                 frame_.pixels[offset] = table[visibility_assets_->fog + level * 256 + frame_.pixels[offset]];
             }
         }
@@ -622,7 +631,7 @@ private:
         if (offset >= bytes_.size() && visibility_assets_) {
             return visibility_assets_->level.at(offset);
         }
-        const auto water = directory_.at(12000).offset + 0x8100;
+        const auto water = water_offset_;
         if ((request_.water & 1) == 0 || offset < water || offset >= water + 4096) { return bytes_.at(offset); }
         const auto index = offset - water;
         const int x = static_cast<int>(index & 63), y = static_cast<int>(index >> 6);
@@ -640,7 +649,7 @@ private:
         if (x < 0 || x >= static_cast<int>(frame_width_) || y < 0 || y >= static_cast<int>(frame_height_)) {
             return;
         }
-        const auto& bank = directory_.at(12000);
+        const auto& bank = terrain_bank_;
         const auto combined = (static_cast<std::uint32_t>(texture) << 12) | (u & 4095U);
         const auto address = ((combined >> 6) & 0x1f03f) + (v & 4032);
         const auto sample = texel(bank.offset + 0x8100 + address);
@@ -656,8 +665,34 @@ private:
             lit_pixel(bytes_.at(bank.offset + static_cast<std::size_t>(filter_offset)), light);
     }
 
+    void perspective_run(int column, int row, int row_step, int count, std::array<int, 4> projection,
+                         const std::array<int, 4>& step, int shade, int shade_step, int light, int light_step) {
+        const auto filter = terrain_bank_.offset + 256;
+        for (int i = 0; i < count; ++i) {
+            if (row >= 0 && row < frame_height_) {
+                const int q = std::max(projection[3], 1);
+                const auto address = terrain_address(projection[0], projection[1], projection[2], q);
+                const auto sample = texel(water_offset_ + address);
+                const int index = std::clamp(shade / 256, 0, 127);
+                const auto colour = bytes_.at(filter + index * 256 + sample);
+                const auto offset = row * frame_width_ + column;
+                frame_.pixels[offset] = light > 0 ? lit_pixel(colour, light) : colour;
+                if (depth_enabled_) {
+                    frame_.depth[offset] = static_cast<std::uint16_t>(terrain_depth(q));
+                }
+            }
+            for (unsigned field = 0; field < projection.size(); ++field) {
+                projection[field] += step[field];
+            }
+            row += row_step;
+            shade += shade_step;
+            light += light_step;
+        }
+    }
+
     void draw_strip(Scanline line) {
         const bool low_detail = detail_ < terrain_detail_threshold;
+        const auto bank_offset = low_detail ? directory_.at(106).offset : terrain_bank_.offset;
         auto map = line.first;
         auto point = project(map, true, scratch_);
         int clipped = std::max(screen_min_x - point.x, 0);
@@ -781,7 +816,7 @@ private:
                     const int run = legacy_raster_ ? (count == 256 ? 256 : count & 255) : count;
                     if (frame_.raster) {
                         auto span = raster_column(low_detail ? RasterOp::terrain_flat : RasterOp::terrain,column,cursor,run,downward ? RasterDirection::down : RasterDirection::up);
-                        span.source = static_cast<int>(directory_.at(low_detail ? 106 : 12000).offset);
+                        span.source = static_cast<int>(bank_offset);
                         span.table = span.source + 256;
                         span.u = low_detail ? low_texture : static_cast<std::int32_t>(combined);
                         span.v = vertical; span.shade = intensity;
@@ -802,24 +837,16 @@ private:
                             span.flags |= raster_warm_light;
                         }
                         frame_.raster->append(span, {depth, iz}, {glow, il});
+                    } else if (perspective) {
+                        perspective_run(column, cursor, downward ? 1 : -1, run, projection, projection_step,
+                                        intensity, is, glow, il);
                     } else {
                         for (int i = 0; i < run; ++i) {
-                            if (perspective) {
-                                const auto terrain = terrain_sample(projection[0], projection[1], projection[2],
-                                                                    projection[3]);
-                                if (cursor >= 0 && cursor < frame_height_) {
-                                    const auto& bank = directory_.at(12000);
-                                    const auto sample = texel(bank.offset + 0x8100 + terrain.address);
-                                    const int shade_index = std::clamp(intensity / 256, 0, 127);
-                                    frame_.pixels[cursor * frame_width_ + column] =
-                                        lit_pixel(bytes_.at(bank.offset + 256 + shade_index * 256 + sample), glow);
-                                }
-                                depth = terrain.depth * depth_scale;
-                            } else if (low_detail) {
+                            if (low_detail) {
                                 const auto sample = (intensity & 0xff00) | (shift(low_texture,8) & 255);
                                 if (cursor >= 0 && cursor < static_cast<int>(frame_height_)) {
                                     frame_.pixels[cursor * frame_width_ + column] =
-                                        lit_pixel(bytes_.at(directory_.at(106).offset + sample), glow);
+                                        lit_pixel(bytes_.at(bank_offset + sample), glow);
                                 }
                             } else {
                                 pixel(column, cursor, combined & 4095, vertical, intensity,
@@ -832,9 +859,6 @@ private:
                             vertical += iv;
                             intensity += is;
                             glow += il;
-                            for (unsigned field = 0; field < projection.size(); ++field) {
-                                projection[field] += projection_step[field];
-                            }
                             cursor += downward ? 1 : -1;
                         }
                     }
@@ -1032,6 +1056,7 @@ private:
                         cos_yaw = horizontal_right_.z;
                     }
                     std::vector<Point> vertices;
+                    vertices.reserve(vertex_count);
                     for (int v = 0; v < vertex_count; ++v) {
                         const auto address = model + 32 + v * 16;
                         int x = model_word(address), y = model_word(address + 4), z = model_word(address + 8);
@@ -1069,6 +1094,7 @@ private:
                     lx = shift(roll_x * cosine(w[13]) - lz * sine(w[13]), 8);
                     lz = shift(sine(w[13]) * roll_x + cosine(w[13]) * lz, 8);
                     std::vector<int> shades;
+                    shades.reserve(normal_count);
                     const bool hit = (w[1] & 0x20000) != 0;
                     for (int normal = 0; normal < normal_count; ++normal) {
                         const auto address = model + model_word(model + 28) + normal * 12;
@@ -1145,6 +1171,7 @@ private:
                 }
             }
         }
+        frame_.polygons.reserve(queue.size() - 2);
         for (auto it = std::next(queue.begin()); it != std::prev(queue.end()); ++it) {
             frame_.polygons.emplace_back();
             std::copy_n(it->begin(), frame_.polygons.back().size(), frame_.polygons.back().begin());
@@ -1245,6 +1272,8 @@ private:
     void triangle(const WorldPolygon& polygon) {
         const auto type = detail_ < smooth_model_detail_threshold &&
                           (polygon[16] == 0 || polygon[16] == 2 || polygon[16] == 4) ? 0 : polygon[16];
+        const bool flat = detail_ < smooth_model_detail_threshold ||
+                          (polygon[17] == polygon[18] && polygon[17] == polygon[19]);
         const auto material =
             (type == 0 || type == 2 || type == 4) ? texture(polygon[3]) : std::pair<int, int>{};
         const bool masked =
@@ -1370,7 +1399,6 @@ private:
                     span.table = static_cast<int>(directory_.at(type == 1 ? 500 : 109).offset);
                     span.u = static_cast<std::int32_t>(rotor); span.du = static_cast<std::int32_t>(rotor_step);
                 } else {
-                    const bool flat = detail_ < smooth_model_detail_threshold || (polygon[17] == polygon[18] && polygon[17] == polygon[19]);
                     const bool separate = flat || type == 4;
                     span.operation = separate ? RasterOp::textured_separate : RasterOp::textured;
                     span.source = material.first;
@@ -1411,7 +1439,6 @@ private:
                             put_depth(x, y1 + i, depth);
                         }
                     } else {
-                        const bool flat = detail_ < smooth_model_detail_threshold || (polygon[17] == polygon[18] && polygon[17] == polygon[19]);
                         const auto address = type == 4 || flat ?
                             ((shift(separate_v, 8) & 63) * 256 + (shift(separate_u, 8) & 63)) : static_cast<int>(uv_address);
                         const auto sample = texel(static_cast<std::size_t>(material.first) + address);
@@ -1452,6 +1479,8 @@ private:
     const std::map<std::uint32_t, Resource>& directory_;
     const std::function<int(int, int)>& height_;
     const std::function<int(int, int)>& surface_height_;
+    Resource terrain_bank_{};
+    std::size_t water_offset_ = 0;
     MissionFrame frame_;
     RenderOutput output_ = RenderOutput::pixels;
     DistanceFog fog_ = DistanceFog::off;

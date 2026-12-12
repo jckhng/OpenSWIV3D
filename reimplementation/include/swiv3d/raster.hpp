@@ -106,6 +106,7 @@ public:
 
 private:
     RasterRect clipped(RasterRect rectangle) const;
+    // Batch bookkeeping operates on clipped rectangles.
     bool overlaps(RasterRect rectangle) const;
     void mark(RasterRect rectangle);
     void include(RasterRect rectangle);
@@ -118,8 +119,8 @@ private:
     std::shared_ptr<const RasterAssets> assets_;
     std::vector<RasterSpan> spans_;
     std::vector<RasterBatch> batches_;
-    std::vector<std::uint32_t> written_;
-    std::uint32_t generation_ = 1;
+    std::vector<std::uint16_t> written_;
+    std::uint16_t generation_ = 1;
     RasterBatch pending_;
 };
 
