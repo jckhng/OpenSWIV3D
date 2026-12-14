@@ -245,7 +245,12 @@ private:
             const auto time = *next;
             *next = std::numeric_limits<double>::infinity();
             if (event == RasterPhase::scanline) {
-                if (++phase_.line < RasterPhase::visible_lines) { *next = time + static_cast<float>(RasterPhase::line_ms); }
+                // A new movie can begin minutes into the device clock. The frame event
+                // resets the line counter, so only the current frame needs line events.
+                if (phase_.events[RasterPhase::frame] * cycles_per_ms > static_cast<double>(cycle) &&
+                    ++phase_.line < RasterPhase::visible_lines) {
+                    *next = time + static_cast<float>(RasterPhase::line_ms);
+                }
             } else if (event == RasterPhase::pit) {
                 *next = time + RasterPhase::pit_ms;
                 irq_check_ms_ = time + RasterPhase::irq_delay_ms;

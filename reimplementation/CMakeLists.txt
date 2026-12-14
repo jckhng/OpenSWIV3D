@@ -14,12 +14,14 @@ add_library(swiv3d_core
     src/asset_pack_render.cpp
     src/assets.cpp
     src/atomic_file.cpp
+    src/edition.cpp
     src/audio.cpp
     src/bosses.cpp
     src/campaign.cpp
     src/cd_audio.cpp
     src/combat.cpp
     src/combat_effects.cpp
+    src/destruction.cpp
     src/combat_lighting.cpp
     src/cutscene.cpp
     src/effects_render.cpp
@@ -37,6 +39,7 @@ add_library(swiv3d_core
     src/mission.cpp
     src/mission_actors.cpp
     src/mission_render.cpp
+    src/terrain_filter.cpp
     src/movie_sound.cpp
     src/pcm_mixer.cpp
     src/profile_file.cpp
@@ -44,12 +47,15 @@ add_library(swiv3d_core
     src/screen_grab.cpp
     src/special_families.cpp
     src/suspend.cpp
+    src/replay.cpp
+    src/alien_actors.cpp
     src/vehicles.cpp
     src/weapon_actors.cpp
     src/weapons.cpp
 )
 target_include_directories(swiv3d_core PUBLIC include)
-target_link_libraries(swiv3d_core PRIVATE swiv3d_smacker)
+find_package(Threads REQUIRED)
+target_link_libraries(swiv3d_core PRIVATE swiv3d_smacker Threads::Threads)
 target_compile_features(swiv3d_core PUBLIC cxx_std_17)
 if(MSVC)
     target_compile_options(swiv3d_core PRIVATE /W4 /permissive-)
@@ -67,7 +73,7 @@ option(SWIV3D_SDL_HOST "Build the SDL2/OpenGL host" OFF)
 option(SWIV3D_GPU_TESTS "Build offscreen EGL/GLES renderer tests" OFF)
 
 add_executable(swiv3d_player src/player_main.cpp)
-add_library(swiv3d_native_options src/native_options.cpp src/native_menu.cpp src/native_input.cpp src/controller_options.cpp)
+add_library(swiv3d_native_options src/native_options.cpp src/native_menu.cpp src/tactical_map.cpp src/native_input.cpp src/controller_options.cpp src/pad_input.cpp)
 target_link_libraries(swiv3d_native_options PUBLIC swiv3d_core)
 target_compile_features(swiv3d_native_options PUBLIC cxx_std_17)
 target_include_directories(swiv3d_native_options PUBLIC include)
@@ -91,7 +97,6 @@ if(BUILD_TESTING)
     add_executable(swiv3d_native_input_tests tests/native_input_tests.cpp)
     target_link_libraries(swiv3d_native_input_tests PRIVATE swiv3d_native_options)
     add_test(NAME swiv3d_native_input COMMAND swiv3d_native_input_tests)
-    find_package(Threads REQUIRED)
     add_executable(swiv3d_native_options_tests tests/native_options_tests.cpp)
     target_link_libraries(swiv3d_native_options_tests PRIVATE swiv3d_native_options Threads::Threads)
     add_test(NAME swiv3d_native_options COMMAND swiv3d_native_options_tests)
@@ -113,9 +118,12 @@ if(BUILD_TESTING)
         math(EXPR controller_fixture_stack_bytes "4 * 1024 * 1024")
         target_link_options(swiv3d_controller_session PRIVATE "/STACK:${controller_fixture_stack_bytes}")
     endif()
+    add_executable(swiv3d_edition_tests tests/edition_tests.cpp)
+    target_link_libraries(swiv3d_edition_tests PRIVATE swiv3d_core)
+    add_test(NAME swiv3d_edition COMMAND swiv3d_edition_tests)
     add_executable(swiv3d_device_input_tests tests/device_input_tests.cpp src/device_input_win32.cpp)
     target_include_directories(swiv3d_device_input_tests PRIVATE tests/win32_mock)
-    target_link_libraries(swiv3d_device_input_tests PRIVATE swiv3d_core)
+    target_link_libraries(swiv3d_device_input_tests PRIVATE swiv3d_native_options)
     add_test(NAME swiv3d_device_input COMMAND swiv3d_device_input_tests)
     add_executable(swiv3d_menu_scene tests/menu_scene_main.cpp)
     target_link_libraries(swiv3d_menu_scene PRIVATE swiv3d_core)
@@ -193,21 +201,32 @@ if(BUILD_TESTING)
 endif()
 
 if(SWIV3D_SDL_HOST OR SWIV3D_GPU_TESTS)
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+    find_package(SDL2 CONFIG QUIET)
+    if(NOT TARGET SDL2::SDL2 OR SWIV3D_GPU_TESTS)
+        find_package(PkgConfig REQUIRED)
+    endif()
+    if(TARGET SDL2::SDL2)
+        set(swiv3d_sdl SDL2::SDL2)
+    else()
+        pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+        set(swiv3d_sdl PkgConfig::SDL2)
+    endif()
     add_library(swiv3d_gles src/gles_renderer.cpp)
-    target_link_libraries(swiv3d_gles PUBLIC swiv3d_core PRIVATE swiv3d_native_options PkgConfig::SDL2)
+    target_link_libraries(swiv3d_gles PUBLIC swiv3d_core PRIVATE swiv3d_native_options ${swiv3d_sdl})
     if(SWIV3D_SDL_HOST)
         set_target_properties(swiv3d_player PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
         target_sources(swiv3d_player PRIVATE src/window_sdl.cpp src/audio_sdl.cpp src/device_input_sdl.cpp)
         target_compile_definitions(swiv3d_player PRIVATE SWIV3D_SDL_HOST SDL_MAIN_HANDLED)
-        target_link_libraries(swiv3d_player PRIVATE swiv3d_gles PkgConfig::SDL2)
+        target_link_libraries(swiv3d_player PRIVATE swiv3d_gles ${swiv3d_sdl})
         if(BUILD_TESTING)
             add_executable(swiv3d_sdl_tests tests/sdl_tests.cpp src/window_sdl.cpp src/audio_sdl.cpp src/device_input_sdl.cpp)
             target_compile_definitions(swiv3d_sdl_tests PRIVATE SWIV3D_SDL_HOST SDL_MAIN_HANDLED)
-            target_link_libraries(swiv3d_sdl_tests PRIVATE swiv3d_gles swiv3d_native_options PkgConfig::SDL2)
+            target_link_libraries(swiv3d_sdl_tests PRIVATE swiv3d_gles swiv3d_native_options ${swiv3d_sdl})
+            add_executable(swiv3d_desktop_gl_tests tests/gpu_tests.cpp)
+            target_compile_definitions(swiv3d_desktop_gl_tests PRIVATE SWIV3D_DESKTOP_GL_TEST SDL_MAIN_HANDLED)
+            target_link_libraries(swiv3d_desktop_gl_tests PRIVATE swiv3d_gles ${swiv3d_sdl})
             add_test(NAME swiv3d_sdl COMMAND swiv3d_sdl_tests)
-            set_tests_properties(swiv3d_sdl PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+            set_tests_properties(swiv3d_sdl PROPERTIES TIMEOUT 30 ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
         endif()
     endif()
     if(SWIV3D_GPU_TESTS)

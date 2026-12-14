@@ -8,7 +8,8 @@ namespace swiv3d {
 
 enum class RenderResolution { original, r640x480, r1280x960, r1280x720 };
 enum class DrawDistance { original, extended, maximum };
-enum class DistanceFog { off, on };
+enum class DistanceFog { off, on, haze };
+enum class TerrainFilter { point, bilinear, mipmapped };
 enum class CombatEffectQuality { original, low, high };
 enum class LightingQuality { off, low, high };
 enum class SceneryQuality { original, low, high };

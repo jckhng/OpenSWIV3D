@@ -26,7 +26,7 @@ void Combat::special_family() {
     const auto& launcher = launchers[slot];
     if (launcher.count == 0) { weapon.phase = change; return; }
     auto& player = entity(state_.player);
-    const bool ground = state_.flight.craft == CraftKind::buggy || state_.flight.craft == CraftKind::ski;
+    const bool ground = ground_vehicle(state_.flight.craft);
     const bool hover = state_.flight.craft == CraftKind::hover;
     const int family = slot % 10;
     if (family == 9 && !ground) { weapon.phase = change; return; }

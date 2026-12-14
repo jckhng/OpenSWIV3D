@@ -5,6 +5,9 @@
 
 namespace swiv3d {
 
+enum class StickLayout { pilot, twin };
+enum class GroundControls { classic, drive, aim };
+
 enum class ControllerKind : std::uint32_t { keyboard = 1, mouse, joystick, gamepad, direct_input, creative };
 
 struct DeviceCapabilities {
@@ -20,6 +23,8 @@ struct DeviceInput {
     std::array<bool, 3> mouse_buttons{};
     std::array<bool, 4> joystick_buttons{};
     bool joystick_connected = false;
+    StickLayout stick_layout = StickLayout::pilot;
+    GroundControls ground = GroundControls::classic;
 };
 
 }

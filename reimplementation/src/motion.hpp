@@ -1,9 +1,10 @@
 #pragma once
 
 #include "mission_render.hpp"
+#include "entity_index.hpp"
 
+#include <algorithm>
 #include <cmath>
-#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -21,6 +22,14 @@ public:
     }
 
     bool take_frame() { return std::exchange(ready_, false); }
+
+    // Absorb short wake-up jitter without rounding slow frames back to a 60 Hz boundary.
+    double sample(double update_fraction) const {
+        const double late_ticks = static_cast<double>(fraction_) * mission_tick_rate /
+                                  (nanoseconds_per_second * smooth_frame_rate);
+        constexpr double wake_tolerance = 0.002 * mission_tick_rate;
+        return std::max(0.0, update_fraction - std::min(late_ticks, wake_tolerance));
+    }
 
 private:
     std::uint64_t fraction_ = 0;
@@ -56,17 +65,16 @@ inline MissionState interpolate_motion(const MissionState& previous, const Missi
     constexpr std::int64_t world_period = 1 << 23;
     constexpr std::int64_t angle_period = 512;
     constexpr std::int64_t maximum_motion_per_tick = 256 * 256;
-    std::map<int, const EntityState*> earlier;
-    std::map<int, std::size_t> indices;
-    for (const auto& actor : previous.entities) { earlier.emplace(actor.slot, &actor); }
-    for (std::size_t index = 0; index < result.entities.size(); ++index) {
-        auto& actor = result.entities[index];
-        indices.emplace(actor.slot, index);
-        const auto found = earlier.find(actor.slot);
-        if (found == earlier.end()) { continue; }
-        const auto& before = found->second->words;
+    const EntityIndex earlier(previous), indices(current);
+    for (auto& actor : result.entities) {
+        const auto* found = earlier.find(actor.slot);
+        if (!found) { continue; }
+        const auto& before = found->words;
         auto& after = actor.words;
-        if (before[19] != after[19] || before[26] != after[26] || after[6] < before[6]) { continue; }
+        // Player targeting resets the age counter without recycling the actor.
+        if (before[26] != after[26] || (actor.slot != current.player && after[6] < before[6])) { continue; }
+        // The Skimmer switches between land and water models without changing vehicles.
+        if (before[19] != after[19] && after[26] != static_cast<int>(Behavior::ground_skimmer)) { continue; }
         const auto dx = wrapped_difference(before[7], after[7], world_period);
         const auto dz = wrapped_difference(before[9], after[9], world_period);
         const auto dy = std::int64_t(after[8]) - before[8];
@@ -87,7 +95,7 @@ inline MissionState interpolate_motion(const MissionState& previous, const Missi
     tails.fill(no_entity);
     for (auto slot : current.grid) {
         while (slot != no_entity) {
-            const auto index = indices.at(slot);
+            const auto index = indices.index(slot);
             auto& actor = result.entities[index];
             slot = current.entities[index].words[0];
             const auto cell = ((static_cast<std::uint32_t>(actor.words[9]) >> 17) & 63) * 64 +

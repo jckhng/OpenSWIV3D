@@ -1,5 +1,6 @@
 #include "native_options.hpp"
 #include "atomic_file.hpp"
+#include "edition.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -20,7 +21,10 @@
 namespace swiv3d::host {
 namespace {
 
-constexpr int options_version = 7;
+constexpr int separate_trigger_version = 9;
+constexpr int options_version = 11;
+constexpr std::array ground_names{"classic", "drive", "aim"};
+constexpr std::array stick_names{"pilot", "twin"};
 constexpr int maximum_window_extent = std::numeric_limits<short>::max();
 
 // The menus and settings use the same zero-based option order.
@@ -31,7 +35,8 @@ constexpr std::array resolution_names{"original", "640x480", "1280x960", "1280x7
 constexpr std::array draw_distance_names{"original", "extended", "maximum"};
 constexpr std::array quality_names{"original", "low", "high"};
 constexpr std::array lighting_names{"off", "low", "high"};
-constexpr std::array fog_names{"off", "on"};
+constexpr std::array fog_names{"off", "on", "haze"};
+constexpr std::array filter_names{"point", "bilinear", "mipmapped"};
 
 template <class Option, std::size_t N>
 void read_choice(Option& option, const std::array<const char*, N>& names,
@@ -80,6 +85,8 @@ void validate_native_options(const NativeOptions& options) {
     validate_presentation_options(options.presentation);
     render_size(options.resolution);
     draw_limits(options.draw_distance);
+    validate_choice(options.controller.layout, stick_names, "pad_layout");
+    validate_choice(options.controller.ground, ground_names, "pad_ground");
     validate_choice(options.scaling, scaling_names, "scaling");
     validate_choice(options.renderer, renderer_names, "renderer");
     validate_choice(options.motion, motion_names, "motion");
@@ -87,6 +94,7 @@ void validate_native_options(const NativeOptions& options) {
     validate_choice(options.lighting, lighting_names, "lighting");
     validate_choice(options.combat_effects, quality_names, "combat_effects");
     validate_choice(options.fog, fog_names, "distance_fog");
+    validate_choice(options.terrain_filter, filter_names, "terrain_filter");
     if (options.mode != WindowMode::windowed && options.mode != WindowMode::borderless) {
         throw std::runtime_error("Invalid native window mode");
     }
@@ -94,6 +102,43 @@ void validate_native_options(const NativeOptions& options) {
         options.window_width > maximum_window_extent || options.window_height > maximum_window_extent) {
         throw std::runtime_error("Native window dimensions are outside the supported range");
     }
+}
+
+Installation load_installation(const std::filesystem::path& path) {
+    constexpr auto maximum_bytes = 256 * 1024;
+    if (!std::filesystem::is_regular_file(path) || std::filesystem::file_size(path) > maximum_bytes) {
+        throw std::runtime_error("Supply the original game folder to the launcher");
+    }
+    std::ifstream input(path, std::ios::binary);
+    std::string game, cue;
+    if (!std::getline(input, game) || !std::getline(input, cue) || input.peek() != EOF ||
+        game.find_first_of("\r\0", 0, 2) != std::string::npos || cue.find_first_of("\r\0", 0, 2) != std::string::npos) {
+        throw std::runtime_error("Invalid installation paths. Supply the game folder again");
+    }
+    Installation result{std::filesystem::u8path(game), std::filesystem::u8path(cue)};
+    if (!result.game.is_absolute() || !std::filesystem::is_regular_file(detail::game_data_directory(result.game) / "GLOBAL.BD") ||
+        (!cue.empty() && (!result.cue.is_absolute() || !std::filesystem::is_regular_file(result.cue)))) {
+        throw std::runtime_error("Saved data or CD location unavailable. Supply the game folder again");
+    }
+    return result;
+}
+
+void save_installation(const std::filesystem::path& path, const Installation& installation) {
+    const auto encode = [](const std::filesystem::path& value) {
+        const auto text = value.empty() ? std::string{} : std::filesystem::absolute(value).u8string();
+        if (text.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
+            throw std::runtime_error("Invalid installation path");
+        }
+        return text + "\n";
+    };
+    const auto data = detail::game_data_directory(installation.game);
+    if (!std::filesystem::is_regular_file(data / "GLOBAL.BD") ||
+        (!installation.cue.empty() && !std::filesystem::is_regular_file(installation.cue))) {
+        throw std::runtime_error("Cannot remember missing installation");
+    }
+    detail::validate_atomic_destination(path, {data / "SWIV.CFG", installation.cue});
+    const auto text = encode(installation.game) + encode(installation.cue);
+    detail::save_atomic_file(path, {text.begin(), text.end()});
 }
 
 std::filesystem::path default_native_options_path() {
@@ -138,15 +183,22 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
         }
     }
     if (input.bad()) { throw std::runtime_error("Cannot finish reading native settings"); }
+    const int version = values.count("version") ? number(values.at("version")) : 1;
+    if (version < 1 || version > options_version) {
+        throw std::runtime_error("Unsupported native settings version");
+    }
+    auto layout = StickLayout::twin;
+    if (values.count("pad_layout")) {
+        read_choice(layout, stick_names, "pad_layout", values.at("pad_layout"));
+    }
+    // Older files use the Pilot shoulder assignments as their baseline.
+    set_stick_layout(options.controller, version < separate_trigger_version ? StickLayout::pilot : layout);
     std::optional<int> x, y;
     for (const auto& entry : values) {
         const auto& key = entry.first;
         const auto& value = entry.second;
-        if (key == "version") {
-            const auto version = number(value);
-            if (version < 1 || version > options_version) {
-                throw std::runtime_error("Unsupported native settings version");
-            }
+        if (key == "version" || key == "pad_layout") {
+            continue;
         } else if (key == "hud_scale") {
             options.presentation.hud_scale = number(value);
         } else if (key == "text_scale") {
@@ -155,6 +207,8 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
             options.presentation.camera_motion = number(value);
         } else if (key == "flash_intensity") {
             options.presentation.flashes = number(value);
+        } else if (key == "pad_ground") {
+            read_choice(options.controller.ground, ground_names, "pad_ground", value);
         } else if (key == "pad_left_deadzone") {
             options.controller.left_deadzone = number(value);
         } else if (key == "pad_right_deadzone") {
@@ -199,6 +253,8 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
             read_choice(options.motion, motion_names, key, value);
         } else if (key == "resolution") {
             read_choice(options.resolution, resolution_names, key, value);
+        } else if (key == "terrain_filter") {
+            read_choice(options.terrain_filter, filter_names, key, value);
         } else if (key == "draw_distance") {
             read_choice(options.draw_distance, draw_distance_names, key, value);
         } else if (key == "scenery") {
@@ -212,6 +268,14 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
         } else {
             throw std::runtime_error("Unknown native setting: " + key);
         }
+    }
+    if (version < separate_trigger_version && layout == StickLayout::twin) {
+        auto& bindings = options.controller.bindings;
+        if (bindings[pad_fire_action] == PadControl::a_triggers && bindings[pad_special_action] == PadControl::b) {
+            bindings[pad_fire_action] = PadControl::a_r2;
+            bindings[pad_special_action] = PadControl::b_l2;
+        }
+        set_stick_layout(options.controller, StickLayout::twin);
     }
     if (x.has_value() != y.has_value()) { throw std::runtime_error("Native window position requires both coordinates"); }
     if (x) { options.position = WindowPosition{*x, *y}; }
@@ -232,6 +296,7 @@ void save_native_options(const std::filesystem::path& path, const NativeOptions&
            << "renderer=" << renderer_names[static_cast<std::size_t>(options.renderer)] << '\n'
            << "motion=" << motion_names[static_cast<std::size_t>(options.motion)] << '\n'
            << "resolution=" << resolution_names[static_cast<std::size_t>(options.resolution)] << '\n'
+           << "terrain_filter=" << filter_names[static_cast<std::size_t>(options.terrain_filter)] << '\n'
            << "draw_distance=" << draw_distance_names[static_cast<std::size_t>(options.draw_distance)] << '\n'
            << "scenery=" << quality_names[static_cast<std::size_t>(options.scenery)] << '\n'
            << "lighting=" << lighting_names[static_cast<std::size_t>(options.lighting)] << '\n'
@@ -245,10 +310,12 @@ void save_native_options(const std::filesystem::path& path, const NativeOptions&
            << "text_scale=" << options.presentation.text_scale << '\n'
            << "camera_motion=" << options.presentation.camera_motion << '\n'
            << "flash_intensity=" << options.presentation.flashes << '\n';
-    output << "pad_left_deadzone=" << options.controller.left_deadzone << '\n'
+    output << "pad_layout=" << stick_names[static_cast<std::size_t>(options.controller.layout)] << '\n'
+           << "pad_left_deadzone=" << options.controller.left_deadzone << '\n'
            << "pad_right_deadzone=" << options.controller.right_deadzone << '\n'
            << "pad_invert_x=" << options.controller.invert_x << '\n'
            << "pad_invert_y=" << options.controller.invert_y << '\n'
+           << "pad_ground=" << ground_names[static_cast<std::size_t>(options.controller.ground)] << '\n'
            << "pad_invert_right_x=" << options.controller.invert_right_x << '\n';
     for (std::size_t action = 0; action < options.controller.bindings.size(); ++action) {
         output << "pad_bind_" << pad_action_keys[action] << '='

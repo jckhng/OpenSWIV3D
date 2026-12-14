@@ -1,4 +1,5 @@
 #include "../src/native_options.hpp"
+#include "../src/edition.hpp"
 
 #include <mutex>
 #include <chrono>
@@ -29,6 +30,44 @@ std::string bytes(const std::filesystem::path& path) {
 
 void test_options(const std::filesystem::path& directory) {
     using namespace swiv3d::host;
+    const auto install = directory / "Profile/installation.txt";
+    const auto game = directory / "Game & Music (test)";
+    const auto cue = game / "disc 1.cue";
+    std::filesystem::create_directories(game);
+    std::ofstream(game / "GLOBAL.BD") << "test";
+    std::ofstream(cue) << "disc";
+    save_installation(install, {game, cue});
+    const auto location = load_installation(install);
+    require(location.game == game && location.cue == cue, "Game and cue paths did not round trip");
+    rejects([&] { save_installation(cue, {game, cue}); });
+    rejects([&] { save_installation(install, {game, game / "missing.cue"}); });
+    require(load_installation(install).cue == cue, "Invalid launch replaced a good location");
+    std::filesystem::remove(cue);
+    rejects([&] { load_installation(install); });
+    save_installation(install, {game, {}});
+    require(load_installation(install).cue.empty(), "Explicit game-only launch retained CD music");
+    std::ofstream(install) << "relative\n\n";
+    rejects([&] { load_installation(install); });
+    const auto disc = directory / "Assault Disc";
+    const auto data = disc / "GAMEDATA";
+    std::filesystem::create_directories(data);
+    std::filesystem::create_directory(disc / "ANIMS");
+    std::ofstream(data / "GLOBAL.BD") << "archive";
+    std::ofstream(data / "SWIV.CFG") << "original";
+    using swiv3d::detail::animation_directory;
+    using swiv3d::detail::game_data_directory;
+    require(game_data_directory(disc) == data && game_data_directory(data) == data,
+            "Disc and data folders selected different archives");
+    require(animation_directory(data / ".") == disc / "ANIMS", "Missing sibling disc movies");
+    require(animation_directory(game) == game / "ANIMS", "Unrelated installation used sibling movies");
+    std::filesystem::create_directory(data / "ANIMS");
+    require(animation_directory(data) == data / "ANIMS", "Local movies must take precedence");
+    save_installation(install, {disc, {}});
+    require(load_installation(install).game == disc, "Split installation did not round trip");
+    rejects([&] { save_installation(data / "SWIV.CFG", {disc, {}}); });
+    require(bytes(data / "SWIV.CFG") == "original", "Installation paths overwrote the disc profile");
+    std::ofstream(disc / "GLOBAL.BD") << "installed";
+    require(game_data_directory(disc) == disc, "Nested data took precedence over installed archives");
     const auto path = directory / "Preferences With Spaces/settings.ini";
     const auto protected_file = directory / "Pilot Data/SWIV.CFG";
     validate_native_options_destination(path, {protected_file, {}});
@@ -38,11 +77,11 @@ void test_options(const std::filesystem::path& directory) {
     rejects([&] { validate_native_options_destination(directory / "pilot data/swiv.cfg", {protected_file}); });
 #endif
     const auto defaults = load_native_options(path);
-    require(defaults.audio.master == 100 && defaults.audio.music == 100 && defaults.audio.effects == 100 &&
+    require(defaults.audio.master == 100 && defaults.audio.music == 10 && defaults.audio.effects == 100 &&
             defaults.resolution == swiv3d::RenderResolution::original && defaults.draw_distance == swiv3d::DrawDistance::original &&
             defaults.mode == WindowMode::windowed && defaults.motion == MotionMode::original && defaults.scaling == DisplayScaling::aspect &&
             defaults.window_width == 960 && defaults.window_height == 720 && !defaults.position,
-            "Native defaults changed faithful output or window geometry");
+            "Unexpected native audio, graphics or window defaults");
     save_native_options(path, defaults);
     const auto linked = directory / "Same File With Another Name.ini";
     std::filesystem::create_hard_link(path, linked);
@@ -52,6 +91,8 @@ void test_options(const std::filesystem::path& directory) {
     auto options = defaults;
     options.audio = {90, 40, 70};
     options.presentation = {125, 150, 50, 25};
+    set_stick_layout(options.controller, swiv3d::StickLayout::pilot);
+    options.controller.ground = swiv3d::GroundControls::aim;
     options.controller.left_deadzone = 12000;
     options.controller.right_deadzone = 0;
     options.controller.invert_y = true;
@@ -62,6 +103,7 @@ void test_options(const std::filesystem::path& directory) {
     options.motion = MotionMode::smooth;
     options.renderer = RenderBackend::gles;
     options.resolution = swiv3d::RenderResolution::r640x480;
+    options.terrain_filter = swiv3d::TerrainFilter::mipmapped;
     options.draw_distance = swiv3d::DrawDistance::maximum;
     options.window_width = 1280;
     options.window_height = 800;
@@ -70,10 +112,13 @@ void test_options(const std::filesystem::path& directory) {
     const auto loaded = load_native_options(path);
     require(loaded.audio.master == 90 && loaded.audio.music == 40 && loaded.audio.effects == 70 &&
             loaded.mode == WindowMode::borderless && loaded.scaling == DisplayScaling::stretch &&
+            loaded.terrain_filter == swiv3d::TerrainFilter::mipmapped &&
             loaded.resolution == swiv3d::RenderResolution::r640x480 && loaded.draw_distance == swiv3d::DrawDistance::maximum &&
             loaded.renderer == RenderBackend::gles && loaded.motion == MotionMode::smooth && loaded.window_width == 1280 && loaded.window_height == 800 && loaded.position &&
             loaded.position->x == -1280 && loaded.position->y == 120, "Native preferences lost values on reload");
-    require(loaded.controller.left_deadzone == 12000 && loaded.controller.right_deadzone == 0 &&
+    require(loaded.controller.layout == swiv3d::StickLayout::pilot &&
+                loaded.controller.ground == swiv3d::GroundControls::aim &&
+                loaded.controller.left_deadzone == 12000 && loaded.controller.right_deadzone == 0 &&
                 loaded.controller.invert_y && loaded.controller.bindings[6] == PadControl::y &&
                 loaded.controller.bindings[pad_pause_action] == PadControl::r3,
             "Controller preferences failed to reload");
@@ -148,7 +193,10 @@ void test_options(const std::filesystem::path& directory) {
                                   "resolution=1920x1080",
                                   "draw_distance=unknown",
                                   "window_x=1",
-                                  "version=8",
+                                  "version=12",
+                                  "terrain_filter=bad",
+                                  "pad_ground=invalid",
+                                  "pad_layout=invalid",
                                   "combat_effects=invalid",
                                   "lighting=invalid",
                                   "scenery=invalid",
@@ -206,6 +254,47 @@ void test_options(const std::filesystem::path& directory) {
     require(load_native_options(path).scenery == swiv3d::SceneryQuality::original &&
                 load_native_options(path).lighting == swiv3d::LightingQuality::high,
             "Legacy preferences lost lighting or enabled replacement scenery");
+    {
+        std::ofstream output(path);
+        output << "version=7\npad_bind_fire=a_r2\npad_bind_special=b_l2\nmusic_volume=10\n";
+    }
+    auto migrated = load_native_options(path);
+    require(migrated.controller.layout == swiv3d::StickLayout::twin &&
+                migrated.controller.bindings[pad_fire_action] == PadControl::a_r2 &&
+                migrated.controller.bindings[pad_special_action] == PadControl::b_l2 && migrated.audio.music == 10,
+            "Previous default layout did not upgrade to twin stick");
+    {
+        std::ofstream output(path);
+        output << "version=8\npad_layout=twin\npad_bind_fire=a_triggers\npad_bind_special=b\n"
+                  "pad_bind_strafe_left=l1\npad_bind_strafe_right=r1\npad_bind_previous_weapon=x\n"
+                  "pad_bind_next_weapon=y\nmusic_volume=10\n";
+    }
+    migrated = load_native_options(path);
+    require(migrated.controller.bindings == defaults.controller.bindings && migrated.audio.music == 10,
+            "Version 8 twin stick retained old trigger or shoulder defaults");
+    {
+        std::ofstream output(path);
+        output << "version=8\npad_layout=twin\npad_bind_fire=r3\npad_bind_special=b\npad_bind_next_weapon=l3\n";
+    }
+    migrated = load_native_options(path);
+    require(migrated.controller.bindings[pad_fire_action] == PadControl::r3 &&
+                migrated.controller.bindings[pad_next_weapon] == PadControl::l3 &&
+                migrated.controller.bindings[pad_strafe_left] == PadControl::l1,
+            "Updating old twin stick settings replaced custom mappings");
+    migrated.controller.bindings[pad_fire_action] = PadControl::x;
+    set_stick_layout(migrated.controller, swiv3d::StickLayout::pilot);
+    require(migrated.controller.bindings[pad_fire_action] == PadControl::x &&
+                migrated.controller.bindings[pad_special_action] == PadControl::b,
+            "Changing stick layout replaced custom actions");
+    {
+        std::ofstream output(path);
+        output << "version=9\npad_layout=twin\npad_bind_fire=r3\npad_bind_special=l3\nmusic_volume=17\n";
+    }
+    migrated = load_native_options(path);
+    require(migrated.controller.ground == swiv3d::GroundControls::drive &&
+                migrated.controller.bindings[pad_fire_action] == PadControl::r3 &&
+                migrated.controller.bindings[pad_special_action] == PadControl::l3 && migrated.audio.music == 17,
+            "Ground defaults replaced existing twin-stick bindings or volume");
     const auto unicode = directory / std::filesystem::u8path(u8"Preferences \u00e9\u4fdd") / "settings.ini";
     save_native_options(unicode, defaults);
     require(load_native_options(unicode).audio.effects == 100, "Native preferences lost a Unicode path");

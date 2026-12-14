@@ -29,6 +29,7 @@ enum Command : UINT {
     maximum_distance_command,
     fog_off_command = 0x7050,
     fog_on_command,
+    haze_command,
     scenery_original_command = 0x7080,
     scenery_low_command,
     scenery_high_command,
@@ -40,6 +41,7 @@ enum Command : UINT {
     high_effects_command,
     suspend_command = 0x7040,
     resume_command,
+    options_command,
     reset_accessibility_command = 0x7030,
     hud_scale_command = 0x7400,
     text_scale_command = 0x7500,
@@ -150,6 +152,42 @@ public:
         release_surface();
     }
 
+    bool take_native_menu_request() { return std::exchange(native_menu_requested_, false); }
+    void configure(const NativeOptions& options) {
+        validate_native_options(options);
+        if (options.renderer != options_.renderer) {
+            throw std::runtime_error("Renderer changes require a new window");
+        }
+        set_mode(options.mode);
+        if (options.controller.bindings != options_.controller.bindings) {
+            pad_.block_controls();
+        }
+        options_ = options;
+        update_menu();
+        InvalidateRect(handle_, nullptr, FALSE);
+    }
+    void input_mode(InputMode mode) { pad_.input_mode(mode); }
+    void gameplay_bindings(const std::array<std::uint32_t, retained_binding_count>& bindings) {
+        pad_.gameplay_bindings(bindings);
+    }
+    void dispatched() { pad_.dispatched(); }
+    void controller(const PadSample& sample) {
+        if (!sample.connected) {
+            pad_.clear();
+            back_ = false;
+            return;
+        }
+        const bool request = sample.back && !back_;
+        back_ = sample.back;
+        for (std::size_t i = 0; i < sample.held.size(); ++i) {
+            pad_.control(static_cast<PadControl>(i), sample.held[i]);
+        }
+        if (!focused()) {
+            pad_.release_input();
+        } else if (request) {
+            request_options();
+        }
+    }
     SessionAction take_session_action() {
         return std::exchange(session_action_, SessionAction::none);
     }
@@ -157,6 +195,7 @@ public:
         notice_ = std::move(message);
     }
     void release_input() {
+        pad_.release_input();
         keys_.fill(false);
         time_reset_ = true;
     }
@@ -179,7 +218,13 @@ public:
     }
 
     bool focused() const { return GetForegroundWindow() == handle_; }
-    KeyboardState keys() const { return keys_; }
+    KeyboardState keys() const {
+        auto result = pad_.keys();
+        for (std::size_t scan = 0; scan < result.size(); ++scan) {
+            result[scan] = result[scan] || keys_[scan];
+        }
+        return result;
+    }
     void escape_action(EscapeAction action) { escape_action_ = action; }
     NativeOptions options() const { return options_; }
     bool take_time_reset() { return std::exchange(time_reset_, false); }
@@ -217,6 +262,7 @@ private:
         if (!menu_) { throw std::runtime_error("Cannot create native menu bar"); }
         try {
             const auto native = submenu(menu_, L"&Native");
+            item(native, options_command, L"&In-game options\tAlt+N");
             const auto session = submenu(native, L"&Session");
             item(session, suspend_command, L"&Suspend and quit");
             item(session, resume_command, L"&Resume suspended mission");
@@ -249,6 +295,7 @@ private:
             fog_menu_ = submenu(display_menu_, L"Distance &fog");
             item(fog_menu_, fog_off_command, L"&Off");
             item(fog_menu_, fog_on_command, L"&On");
+            item(fog_menu_, haze_command, L"&Haze");
             effects_menu_ = submenu(display_menu_, L"&Combat effects");
             item(effects_menu_, original_effects_command, L"&Original");
             item(effects_menu_, low_effects_command, L"&Low");
@@ -308,8 +355,8 @@ private:
                            scenery_original_command + static_cast<UINT>(options_.scenery), MF_BYCOMMAND);
         CheckMenuRadioItem(lighting_menu_, lighting_off_command, lighting_high_command,
                            lighting_off_command + static_cast<UINT>(options_.lighting), MF_BYCOMMAND);
-        CheckMenuRadioItem(fog_menu_, fog_off_command, fog_on_command,
-                           options_.fog == DistanceFog::on ? fog_on_command : fog_off_command, MF_BYCOMMAND);
+        CheckMenuRadioItem(fog_menu_, fog_off_command, haze_command,
+                           fog_off_command + static_cast<UINT>(options_.fog), MF_BYCOMMAND);
         CheckMenuRadioItem(distance_menu_, original_distance_command, maximum_distance_command,
                            original_distance_command + static_cast<UINT>(options_.draw_distance), MF_BYCOMMAND);
         CheckMenuRadioItem(motion_menu_, original_motion_command, smooth_motion_command,
@@ -375,7 +422,16 @@ private:
         time_reset_ = true;
     }
 
+    void request_options() {
+        native_menu_requested_ = true;
+        release_input();
+    }
+
     bool command(UINT command) {
+        if (command == options_command) {
+            request_options();
+            return true;
+        }
         if (command == suspend_command || command == resume_command) {
             session_action_ = command == suspend_command ? SessionAction::suspend : SessionAction::resume;
             return true;
@@ -408,8 +464,8 @@ private:
             options_.combat_effects = static_cast<CombatEffectQuality>(command - original_effects_command);
             keys_.fill(false);
             time_reset_ = true;
-        } else if (command == fog_off_command || command == fog_on_command) {
-            options_.fog = command == fog_on_command ? DistanceFog::on : DistanceFog::off;
+        } else if (command >= fog_off_command && command <= haze_command) {
+            options_.fog = static_cast<DistanceFog>(command - fog_off_command);
             keys_.fill(false);
             time_reset_ = true;
         } else if (command >= original_distance_command && command <= maximum_distance_command) {
@@ -494,6 +550,12 @@ private:
         case WM_KEYUP:
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP: {
+            if (message == WM_SYSKEYDOWN && word == 'N' && (value & (LPARAM{1} << 29)) != 0) {
+                if ((value & (LPARAM{1} << 30)) == 0) {
+                    self->request_options();
+                }
+                return 0;
+            }
             if (message == WM_SYSKEYDOWN && word == VK_RETURN && (value & (LPARAM{1} << 29)) != 0) {
                 if ((value & (LPARAM{1} << 30)) == 0) {
                     try {
@@ -504,6 +566,10 @@ private:
             }
             const auto scan = word == VK_PAUSE ? pause_scan :
                 static_cast<unsigned>((value >> 16) & 0x7f) | ((value & (1L << 24)) != 0 ? 0x80U : 0U);
+            if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
+                (value & (LPARAM{1} << 30)) != 0 && !self->keys_[scan]) {
+                return 0;
+            }
             self->keys_[scan] = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             if (word == VK_ESCAPE && self->keys_[scan] && self->escape_action_ == EscapeAction::quit) {
                 DestroyWindow(handle);
@@ -581,6 +647,9 @@ private:
     HGDIOBJ previous_bitmap_ = nullptr;
     int surface_width_ = 0, surface_height_ = 0;
     BITMAPINFO info_{};
+    NativeInput inputs_;
+    PadInput pad_{inputs_, options_.controller};
+    bool native_menu_requested_ = false, back_ = false;
     KeyboardState keys_{};
     EscapeAction escape_action_ = EscapeAction::quit;
     std::vector<std::uint32_t> pixels_;
@@ -605,8 +674,14 @@ void Window::escape_action(EscapeAction action) { impl_->escape_action(action); 
 NativeOptions Window::options() const { return impl_->options(); }
 RenderBackend Window::backend() const { return RenderBackend::software; }
 std::string Window::graphics_driver() const { return "Win32 software presentation"; }
-void Window::input_mode(InputMode) {}
-void Window::dispatched() {}
+void Window::input_mode(InputMode mode) { impl_->input_mode(mode); }
+void Window::dispatched() { impl_->dispatched(); }
+void Window::controller(const PadSample& sample) { impl_->controller(sample); }
+void Window::gameplay_bindings(const std::array<std::uint32_t, 11>& bindings) {
+    impl_->gameplay_bindings(bindings);
+}
+bool Window::take_native_menu_request() { return impl_->take_native_menu_request(); }
+void Window::configure(const NativeOptions& options) { impl_->configure(options); }
 bool Window::take_time_reset() { return impl_->take_time_reset(); }
 
 }

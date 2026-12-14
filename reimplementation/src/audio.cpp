@@ -100,6 +100,10 @@ void Audio::open_music(const std::filesystem::path& cue) {
 }
 
 void Audio::music_track(unsigned track) {
+    if (track == 0) {
+        stop_music();
+        return;
+    }
     track_ = track;
     if (music_) { music_->play(track); }
 }

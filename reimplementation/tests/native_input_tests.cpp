@@ -62,6 +62,13 @@ void test_axes() {
             "Default deadzone boundaries changed");
     require(controller_axes({{INT_MAX, INT_MIN, INT_MAX}}, settings) == std::array<int, 3>{128, 128, 128},
             "Axis endpoints or clipping failed");
+    for (auto trigger : {PadControl::l2, PadControl::r2}) {
+        std::array<bool, pad_control_count> pressed{};
+        pressed[static_cast<std::size_t>(trigger)] = true;
+        require(pad_control_held(settings.bindings[pad_fire_action], pressed) == (trigger == PadControl::r2) &&
+                    pad_control_held(settings.bindings[pad_special_action], pressed) == (trigger == PadControl::l2),
+                "LT should activate special and RT should fire independently");
+    }
     settings.invert_x = settings.invert_y = settings.invert_right_x = true;
     require(controller_axes({{32767, -32768, 32767}}, settings) == std::array<int, 3>{-128, -128, -128},
             "Axis inversion failed");

@@ -23,11 +23,12 @@ namespace {
                     X(DeleteShader) X(CreateProgram) X(AttachShader) X(LinkProgram) X(GetProgramiv)          \
                         X(GetProgramInfoLog) X(DeleteProgram) X(UseProgram) X(GetUniformLocation)            \
                             X(Uniform1i) X(Uniform2i) X(Uniform1iv) X(GenBuffers) X(DeleteBuffers)           \
-                                X(BindBuffer) X(BufferData) X(GenVertexArrays) X(DeleteVertexArrays)         \
+                                X(BindBuffer) X(BufferData) X(BufferSubData)                                \
+                                X(GenVertexArrays) X(DeleteVertexArrays)                                    \
                                     X(BindVertexArray) X(EnableVertexAttribArray) X(VertexAttribIPointer)    \
                                         X(VertexAttribDivisor) X(DisableVertexAttribArray)                   \
                                             X(DrawArraysInstanced) X(DrawArrays) X(Viewport) X(Disable)      \
-                                                X(ReadPixels)
+                                                X(ReadPixels) X(Enable) X(DepthFunc)
 
 struct Gl {
 #define DECLARE(name) decltype(&gl##name) name = nullptr;
@@ -75,6 +76,7 @@ flat in ivec4 vStep;
 flat in ivec2 vDepth;
 flat in ivec2 vLight;
 uniform int depthEnabled;
+uniform int terrainBias;
 uniform highp usampler2D levelData;
 uniform highp usampler2D extraData;
 uniform highp usampler2D backgroundData;
@@ -82,6 +84,8 @@ uniform ivec2 frameSize;
 uniform ivec2 dataWidth;
 uniform ivec2 dataLength;
 uniform int waterBase;
+uniform int blendBase;
+uniform int mipBase;
 uniform int lightTable;
 uniform int waterEnabled;
 uniform int waterX[64];
@@ -101,6 +105,30 @@ uint texel(int address) {
     if (waterEnabled == 0 || address < waterBase || address >= waterBase + 4096) { return levelByte(address); }
     int offset=address-waterBase, x=offset & 63, y=offset >> 6;
     return levelByte(waterBase+4096+((y+waterY[x]) & 63)*64+((x+waterX[y]) & 63));
+}
+// Match filtered_texel's fixed-point coordinates and palette blends.
+uint terrainMix(uint a, uint b, int weight) {
+    if (weight == 0 || a == b) { return a; }
+    return sourceByte(-blendBase-1,(weight-1)*65536+int(a)*256+int(b));
+}
+int terrainAxis(int numerator, int divisor) {
+    int whole=numerator>=0 ? numerator/divisor : -1-((-1-numerator)/divisor);
+    uint rest=uint(numerator)-uint(whole)*uint(divisor);
+    return whole*2+(rest*2u>=uint(divisor)?1:0)-4;
+}
+uint terrainFetch(int bank, int level, int x, int y) {
+    int size=64>>level;
+    int offset=(bank*size+(y & (size-1)))*size+(x & (size-1));
+    if (level == 0) { return texel(waterBase+offset); }
+    int base=level==1 ? 0 : (level==2 ? 32768 : 40960);
+    return sourceByte(-mipBase-1,base+offset);
+}
+uint terrainLinear(int u,int v,int q,int bank,int level) {
+    int x=terrainAxis(u,q<<level), y=terrainAxis(v,q<<level);
+    int col=x>>3, row=y>>3;
+    uint a=terrainMix(terrainFetch(bank,level,col,row),terrainFetch(bank,level,col+1,row),x&7);
+    uint b=terrainMix(terrainFetch(bank,level,col,row+1),terrainFetch(bank,level,col+1,row+1),x&7);
+    return terrainMix(a,b,y&7);
 }
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
@@ -125,11 +153,19 @@ void main() {
     } else if (kind == 14) {
         int q=max(vValue.w+vStep.w*row,1), divisor=q*4;
         int nu=int(u),nv=v;
-        int x=nu>=0?nu/divisor:-1-((-1-nu)/divisor);
-        int y=nv>=0?nv/divisor:-1-((-1-nv)/divisor);
-        int tile=clamp((source+table*row)/q,0,2047);
-        int address=((tile<<6)&0x1f000)+(x&63)+((y&63)<<6);
-        sampleValue=texel(waterBase+address);
+        int bank=clamp((source+table*row)/q,0,2047)>>6;
+        if ((vState.w & 64)==0) {
+            int x=nu>=0?nu/divisor:-1-((-1-nu)/divisor);
+            int y=nv>=0?nv/divisor:-1-((-1-nv)/divisor);
+            sampleValue=texel(waterBase+(bank<<12)+(x&63)+((y&63)<<6));
+        } else {
+            int lod=(vState.w & 128)!=0 && (bank!=0 || waterEnabled==0)
+                ? clamp((16777216/q)*8/frameSize.x-6,0,24) : 0;
+            sampleValue=terrainLinear(nu,nv,q,bank,lod>>3);
+            if ((lod&7)!=0) {
+                sampleValue=terrainMix(sampleValue,terrainLinear(nu,nv,q,bank,(lod>>3)+1),lod&7);
+            }
+        }
         result=levelByte(waterBase-0x8000+clamp(shade>>8,0,127)*256+int(sampleValue));
     } else if (kind == 1) {
         result=levelByte(source+(shade & 0xff00)+int((u >> 8) & 255u));
@@ -189,6 +225,13 @@ void main() {
     if ((vState.w & 16) != 0) {
         int light=clamp((vLight.x+vLight.y*row+384)/768,0,16);
         result=sourceByte(-lightTable-1,light*256+int(result));
+    }
+    // The visibility buffer is independent of the optional fog/effects depth output.
+    gl_FragDepth = 1.0;
+    if ((vState.w & 32) != 0) {
+        int z = kind == 14 ? (16777216/max(vValue.w+vStep.w*row,1)+terrainBias)*256
+                           : vValue.w+vStep.w*row;
+        gl_FragDepth = float(clamp(z,1,16777215)) / 16777216.0;
     }
     uint depth=0u;
     if (depthEnabled != 0) {
@@ -311,7 +354,10 @@ public:
         gl_.Viewport(0, 0, size_.width, size_.height);
         const GLuint clear[]{0, 0, 0, 0};
         gl_.ClearBufferuiv(GL_COLOR, 0, clear);
+        gl_.Clear(GL_DEPTH_BUFFER_BIT);
+        gl_.DepthFunc(GL_LEQUAL);
         gl_.UseProgram(raster_program_);
+        uniform(raster_program_, "terrainBias", detail::terrain_depth_bias);
         uniform(raster_program_, "frameSize", size_.width, size_.height);
         uniform(raster_program_, "dataWidth", level_width_, extra_width_);
         uniform(raster_program_, "dataLength", static_cast<int>(assets_->level.size()),
@@ -320,6 +366,8 @@ public:
         uniform(raster_program_, "extraData", 1);
         uniform(raster_program_, "backgroundData", 2);
         uniform(raster_program_, "waterBase", assets_->water);
+        uniform(raster_program_, "blendBase", assets_->terrain_blends);
+        uniform(raster_program_, "mipBase", assets_->terrain_mips);
         uniform(raster_program_, "lightTable", assets_->lighting);
         uniform(raster_program_, "waterEnabled", scene.water ? 1 : 0);
         uniform(raster_program_, "depthEnabled", depth_enabled_ ? 1 : 0);
@@ -330,15 +378,12 @@ public:
         bind_texture(2, textures_[background_texture]);
         gl_.BindVertexArray(vao_);
         gl_.BindBuffer(GL_ARRAY_BUFFER, buffer_);
-        gl_.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(scene.spans().size() * sizeof(detail::RasterSpan)),
-                       scene.spans().data(), GL_STREAM_DRAW);
+        stream(scene.spans(), spans_capacity_);
         if (depth_enabled_) {
             gl_.EnableVertexAttribArray(4);
             gl_.VertexAttribDivisor(4, 1);
             gl_.BindBuffer(GL_ARRAY_BUFFER, depth_buffer_);
-            gl_.BufferData(GL_ARRAY_BUFFER,
-                           static_cast<GLsizeiptr>(scene.depths().size() * sizeof(detail::RasterDepth)),
-                           scene.depths().data(), GL_STREAM_DRAW);
+            stream(scene.depths(), depths_capacity_);
         } else {
             gl_.DisableVertexAttribArray(4);
         }
@@ -346,13 +391,21 @@ public:
             gl_.EnableVertexAttribArray(5);
             gl_.VertexAttribDivisor(5, 1);
             gl_.BindBuffer(GL_ARRAY_BUFFER, light_buffer_);
-            gl_.BufferData(GL_ARRAY_BUFFER,
-                           static_cast<GLsizeiptr>(scene.lights().size() * sizeof(detail::RasterLight)),
-                           scene.lights().data(), GL_STREAM_DRAW);
+            stream(scene.lights(), lights_capacity_);
         } else {
             gl_.DisableVertexAttribArray(5);
         }
+        bool testing = false;
         for (const auto& batch : scene.batches()) {
+            const bool visible = (scene.spans()[batch.first].flags & detail::raster_depth_test) != 0;
+            if (testing != visible) {
+                testing = visible;
+                if (testing) {
+                    gl_.Enable(GL_DEPTH_TEST);
+                } else {
+                    gl_.Disable(GL_DEPTH_TEST);
+                }
+            }
             if (batch.background) {
                 const auto& r = batch.bounds;
                 const int bottom = size_.height - r.y - r.height, top = size_.height - r.y;
@@ -381,6 +434,9 @@ public:
                                          reinterpret_cast<const void*>(offset));
             }
             gl_.DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(batch.count));
+        }
+        if (testing) {
+            gl_.Disable(GL_DEPTH_TEST);
         }
         const auto error = gl_.GetError();
         if (error != GL_NO_ERROR) {
@@ -456,6 +512,7 @@ private:
         level_texture,
         extra_texture,
         palette_texture,
+        visibility_texture,
         texture_count
     };
 
@@ -538,6 +595,20 @@ private:
         gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 
+    template<class T>
+    void stream(const std::vector<T>& items, std::size_t& capacity) {
+        const auto bytes = items.size() * sizeof(T);
+        if (bytes > capacity) {
+            // Keep capacity across frames as the visible span count fluctuates.
+            constexpr std::size_t block = 64 * 1024;
+            capacity = (bytes + block - 1) / block * block;
+            gl_.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(capacity), nullptr, GL_STREAM_DRAW);
+        }
+        if (bytes != 0) {
+            gl_.BufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), items.data());
+        }
+    }
+
     int upload(GLuint texture, const std::vector<std::uint8_t>& bytes) {
         GLint maximum = 0;
         gl_.GetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum);
@@ -573,6 +644,13 @@ private:
                            depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
             gl_.BindFramebuffer(GL_FRAMEBUFFER, framebuffers_[index]);
             gl_.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures_[index], 0);
+            if (index == index_texture) {
+                bind_texture(0, textures_[visibility_texture]);
+                gl_.TexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size.width, size.height, 0,
+                               GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+                gl_.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                         textures_[visibility_texture], 0);
+            }
             if (gl_.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
                 throw std::runtime_error("GPU lacks an indexed framebuffer format");
             }
@@ -594,6 +672,7 @@ private:
     bool depth_enabled_ = false;
     GLuint depth_buffer_ = 0, light_buffer_ = 0;
     std::shared_ptr<const detail::RasterAssets> assets_;
+    std::size_t spans_capacity_ = 0, depths_capacity_ = 0, lights_capacity_ = 0;
     int level_width_ = 1, extra_width_ = 1;
     std::vector<std::uint8_t> staging_;
 };

@@ -582,6 +582,16 @@ void test_device_irq_schedule() {
     const auto during = static_cast<std::uint64_t>((RasterPhase::pit_ms + .010) * RasterSchedule::cycles_per_ms);
     require(crossing.copy(during,1).port_cycles[0] > during + 30000,
             "Copy beginning inside digital service discarded the remaining IRQ work");
+    // Starting a briefing after gameplay must retain the next scanline and IRQ phase.
+    RasterSchedule continuous, resumed;
+    constexpr auto second = RasterSchedule::cycles_per_ms * 1000;
+    for (std::uint64_t at = 0; at < second; at += RasterSchedule::cycles_per_ms) {
+        continuous.cpu(at, 1);
+    }
+    const auto start = second + 1234;
+    require(continuous.idle(start, 3000) == resumed.idle(start, 3000) &&
+                continuous.copy(start + 60000, 0).port_cycles == resumed.copy(start + 60000, 0).port_cycles,
+            "Skipping elapsed display events changed the live raster phase");
     RasterSchedule idle;
     require(idle.idle(0,1) > 13,"Disk idle callback retained the discarded CPU budget");
     RasterPhase boundary;

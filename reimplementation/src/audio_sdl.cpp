@@ -2,6 +2,8 @@
 #include "audio.hpp"
 #include "sdl_runtime.hpp"
 
+#include <algorithm>
+
 namespace swiv3d::host {
 class AudioOutput::Impl {
 public:
@@ -9,7 +11,7 @@ public:
         SDL_AudioSpec requested{};
         requested.freq = detail::device_audio_rate;
         requested.format = AUDIO_S16SYS;
-        requested.channels = 2;
+        requested.channels = channels;
         requested.samples = 1024;
         device_ = SDL_OpenAudioDevice(nullptr, 0, &requested, nullptr, 0);
         if (!device_) {
@@ -31,16 +33,25 @@ public:
         if (samples.empty()) {
             return;
         }
-        constexpr auto maximum_queued_bytes = detail::device_audio_rate * 2 * sizeof(std::int16_t) / 4;
-        while (SDL_GetQueuedAudioSize(device_) > maximum_queued_bytes) {
-            SDL_Delay(1);
+        constexpr std::size_t samples_per_second = detail::device_audio_rate * channels;
+        constexpr auto queue_limit = samples_per_second / 4;
+        constexpr auto recovery_window = 2 * samples_per_second / mission_tick_rate;
+        const auto queued = SDL_GetQueuedAudioSize(device_) / sizeof(std::int16_t);
+        auto count = samples.size();
+        if (count > queue_limit || queued > queue_limit - count) {
+            // Waiting here feeds the wait back into the wall clock as more audio due.
+            // After a stall, resume with at most the newest two ticks of stereo output.
+            clear();
+            count = std::min(count, recovery_window);
         }
-        if (SDL_QueueAudio(device_, samples.data(), static_cast<Uint32>(samples.size() * sizeof(std::int16_t))) != 0) {
+        const auto* start = samples.data() + (samples.size() - count);
+        if (SDL_QueueAudio(device_, start, static_cast<Uint32>(count * sizeof(std::int16_t))) != 0) {
             throw sdl_error("Cannot queue SDL2 audio");
         }
     }
 
 private:
+    static constexpr auto channels = 2;
     SdlSubsystem runtime_{SDL_INIT_AUDIO};
     SDL_AudioDeviceID device_ = 0;
 };

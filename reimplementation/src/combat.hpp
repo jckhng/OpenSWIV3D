@@ -21,7 +21,8 @@ public:
     Combat(MissionState& state, Height height, Resource resource, Deform deform = {}, Height surface = {},
            std::optional<CraftKind> initial_craft = std::nullopt, ModelBounds bounds = {},
            VisualEffect effect = {}, MuzzleFlash muzzle = {});
-    void advance(const KeyboardState& keys);
+    void advance(const KeyboardState& keys, StickLayout layout = StickLayout::pilot,
+                 GroundControls ground = GroundControls::classic);
     void apply_cheat(int action);
     void checkpoint(StateArchive& archive);
 
@@ -42,7 +43,7 @@ private:
     void pickup(EntityState& actor);
     bool can_give(int grant);
     void give(int grant);
-    void primary(EntityState& player);
+    void primary(EntityState& player, int aim);
     void weapon_controls(const KeyboardState& keys);
     void select_weapon(int selection);
     void special_update();
@@ -65,8 +66,12 @@ private:
     bool steer_towards(EntityState& actor, int x, int z, int turn);
     EntityState& clone(EntityState& actor, Behavior behavior);
     void change_station(EntityState& actor);
+    void alien_actor(EntityState& actor);
+    void alien_attack(EntityState& actor);
+    void alien_exchange(EntityState& actor);
+    void alien_intro(EntityState& actor);
     void vehicle_actor(EntityState& actor);
-    void vehicle_control(const KeyboardState& keys);
+    void vehicle_control(const KeyboardState& keys, StickLayout layout, GroundControls ground);
     void finish_vehicle();
     void stop_engine();
     enum class VehicleSetup { initial, changeover };

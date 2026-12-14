@@ -5,6 +5,7 @@
 
 namespace swiv3d::detail {
 constexpr std::size_t maximum_visual_particles = 384;
+constexpr std::size_t maximum_destruction_sites = 16;
 constexpr unsigned maximum_emission_per_tick = 96;
 constexpr unsigned maximum_particle_lifetime = 112;
 enum class ParticleKind { fire, smoke, spark, dust, debris };
@@ -24,12 +25,28 @@ public:
     using Height = std::function<std::int32_t(std::int32_t, std::int32_t)>;
     void emit(Behavior behavior, const std::array<std::int32_t, 3>& position, unsigned scale = 1);
     void advance(const Height& height);
+    void destroy(std::array<std::int32_t, 3> position, int scale);
+    void destruction_checkpoint(StateArchive& archive);
+    void append_destruction(std::vector<VisualParticle>& output) const;
+    int impact(int x, int z) const;
+    int scorch(int tile_x, int tile_z) const {
+        return scorch_.empty() ? 0 : scorch_[(tile_z & 511) * 512 + (tile_x & 511)];
+    }
     void checkpoint(StateArchive& archive);
     const std::vector<VisualParticle>& particles() const {
         return particles_;
     }
 
 private:
+    struct Site {
+        std::array<std::int32_t, 3> position{};
+        int scale = 1, age = 0;
+        std::array<VisualParticle, 6> debris{};
+    };
+    void advance_sites(const Height& height);
+    void rebuild_scorch();
+    std::vector<Site> sites_;
+    std::vector<std::uint8_t> scorch_;
     std::uint32_t random();
     int between(int minimum, int maximum);
     void particle(ParticleKind kind, const std::array<std::int32_t, 3>& position, unsigned scale);

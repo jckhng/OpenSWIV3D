@@ -2,21 +2,27 @@
 
 #include "native_options.hpp"
 #include "swiv3d/mission.hpp"
+#include "tactical_map.hpp"
+#include <optional>
 #include <utility>
 
 namespace swiv3d::host {
 
-enum class NativeMenuChange { none, settings, closed, suspend, resume };
+enum class NativeMenuChange { none, settings, closed, suspend, resume, restart, map, save_replay, watch_replay };
+constexpr std::size_t suspend_slot_count = 3;
 struct SessionActions {
-    bool suspend = false, resume = false;
+    bool suspend = false, restart = false;
+    std::array<bool, suspend_slot_count> occupied{};
 };
 
 class NativeMenu {
 public:
-    void open();
-    void session_actions(SessionActions actions) {
-        actions_ = actions;
-    }
+    void open(SessionActions actions = {});
+    void show_map(TacticalMap map);
+    void show_slots(NativeMenuChange initial = NativeMenuChange::none);
+    std::size_t slot() const { return slot_; }
+    bool take_preview_request() { return std::exchange(preview_requested_, false); }
+    void preview(std::string caption, MissionFrame frame);
     void notice(std::string message) {
         notice_ = std::move(message);
     }
@@ -29,6 +35,7 @@ public:
 private:
     enum class Row {
         preset,
+        mix,
         master,
         music,
         effects,
@@ -41,6 +48,7 @@ private:
         combat_effects,
         lighting,
         scenery,
+        terrain_filter,
         controller,
         accessibility,
         session,
@@ -48,7 +56,19 @@ private:
         count
     };
     bool adjust(int direction, NativeOptions& options);
-    enum class Page { display, controller, accessibility, session };
+    enum class Page { display, controller, accessibility, session, pause, confirm, map };
+    std::optional<TacticalMap> map_;
+    int zoom_ = 1;
+    StationView stations_ = StationView::discovered;
+    NativeMenuChange back();
+    NativeMenuChange confirm(NativeMenuChange action);
+    void select_slot(std::size_t slot);
+    NativeMenuChange pending_ = NativeMenuChange::none;
+    Page parent_ = Page::display;
+    std::size_t slot_ = 0;
+    bool preview_requested_ = false;
+    std::string caption_;
+    MissionFrame preview_;
     std::size_t count() const;
     bool adjust_accessibility(int direction, NativeOptions& options);
     bool adjust_controller(int direction, NativeOptions& options);

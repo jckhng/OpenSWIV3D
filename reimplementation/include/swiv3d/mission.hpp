@@ -27,7 +27,9 @@ enum class Behavior : std::int32_t { none, pose, helicopter, turret_top, tank, t
     drone, drone_gun, slug_drone, grav_tank, grav_top, carryall, hover_turret_base, hover_turret_top, ground_exit, buggy_exit,
     stationary_tank, stationary_top, trailer, trailer_missile,
     boss2_core, boss2_top, pyramid, pyramid_gun, pyramid_eye, pyramid_shot, pyramid_dive, mars_face, teleport,
-    bomber_buddy, buddy_bomb, rocket_buddy, tracking_buddy, demo_helicopter };
+    bomber_buddy, buddy_bomb, rocket_buddy, tracking_buddy, demo_helicopter,
+    ground_speeder, ground_skimmer, skimmer_station, hover_station, alien_change, alien_intro,
+    alien_base, alien_drone, alien_gun, alien_charge, alien_glow, alien_projectile };
 
 enum class SoundAction { effect, loop, stop, stop_all };
 
@@ -54,7 +56,7 @@ struct ObjectiveState {
 
 using KeyboardState = std::array<bool, 256>;
 constexpr std::uint32_t mission_tick_rate = 40;
-enum class CraftKind : std::int32_t { helicopter, buggy, ski, hover };
+enum class CraftKind : std::int32_t { helicopter, buggy, ski, hover, land_speeder, skimmer };
 enum class PlayerControl { normal, disabled, ground_transition };
 
 struct FlightState {
@@ -174,6 +176,7 @@ struct MissionFrame {
     std::array<float, 3> camera_position{};
     std::array<float, 3> camera_target{};
     float camera_tilt = 0;
+    std::array<int, 2> player_tile{};
     std::array<int,4> camera_controls{}; // Hold mode, orbit, elevation and distance after render-time controls.
     std::array<std::int32_t, 12> view_transform{};
     std::array<int, 3> sound_right{};
@@ -206,6 +209,7 @@ struct RenderTiming {
     RenderResolution resolution = RenderResolution::original;
     DrawDistance draw_distance = DrawDistance::original;
     DistanceFog fog = DistanceFog::off;
+    TerrainFilter terrain_filter = TerrainFilter::point;
     CombatEffectQuality combat_effects = CombatEffectQuality::original;
     LightingQuality lighting = LightingQuality::off;
     SceneryQuality scenery = SceneryQuality::original;
@@ -223,6 +227,8 @@ public:
     MissionState state() const;
     void checkpoint(detail::StateArchive& archive, const Archive& globals);
     void effects_checkpoint(detail::StateArchive& archive);
+    void destruction_checkpoint(detail::StateArchive& archive);
+    int destruction_impact() const;
     void lighting_checkpoint(detail::StateArchive& archive);
     FrontendState request() const;
     FlightState controls() const;

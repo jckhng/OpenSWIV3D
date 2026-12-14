@@ -1,5 +1,6 @@
 #include "swiv3d/frontend.hpp"
 #include "state_types.hpp"
+#include "edition.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -308,7 +309,7 @@ class MenuResources {
 public:
     explicit MenuResources(const Archive& archive) {
         // GLOBAL_init_ load order; string/font pointers remain resource-relative.
-        constexpr std::uint32_t ids[]{1000, 100, 200, 501, 502, 503, 504, 505, 506,
+        constexpr std::uint32_t ids[]{100, 200, 501, 502, 503, 504, 505, 506,
                                       507, 508, 510, 511, 512, 600, 800, 700};
         for (auto id : ids) {
             members_.emplace(id, archive.load(id));
@@ -482,7 +483,9 @@ public:
             "Invalid suspended frontend state");
     }
     Impl(const Archive& globals, const std::vector<std::uint8_t>& configuration)
-        : profiles_(configuration), resources_(globals) {
+        : profiles_(configuration), resources_(globals),
+          alternate_music_((detail::game_options(globals) & detail::alternate_cd_tracks) != 0) {
+        if (alternate_music_) { state_.tracks = {2,8,3,2,8,3}; }
         state_.language = profiles_.preferences().get(preference_language_offset);
         profiles_.controls(0); // GAME_Setup_ for the background DEMO.SLV precedes pilot selection.
         pilot_menu();
@@ -1251,7 +1254,11 @@ private:
             if (state_.craft == 0 || state_.craft == 1) { text(100,200,200); }
             if (state_.craft == 0 || state_.craft == 2 || state_.craft == 3) { text(100,201,201); }
             if (state_.craft == 1) { text(100,202,202); }
-            if (state_.craft == 3) { text(100,203,203); }
+            if (state_.craft == 3 || state_.craft == 4) { text(100,203,203); }
+            if (state_.craft == 4) {
+                text(100,204,204);
+                text(100,205,205);
+            }
         }
         border_end(); menu_.ensure_selection();
     }
@@ -1358,7 +1365,8 @@ private:
     void main_menu() {
         test_levels_ = false;
         state_.cheat_mode = false;
-        state_.tracks = {9,3,2,2,2,2};
+        if (alternate_music_) { state_.tracks = {2,3,8,2,3,8}; }
+        else { state_.tracks = {9,3,2,2,2,2}; }
         state_.phase = FrontendPhase::main_menu;
         const auto& record = profiles_.pilot(state_.player);
         border_start();
@@ -1382,7 +1390,12 @@ private:
     void level_menu() {
         state_.phase = FrontendPhase::level_selection;
         level_count_ = 0;
-        while (resources_.text(200,level_count_,state_.language).front() != '#') { ++level_count_; }
+        const auto& sequence = resources_.member(sequence_resource);
+        for (std::size_t offset = 0; offset + sequence_record_bytes <= sequence.size(); offset += sequence_record_bytes) {
+            const auto opcode = word(sequence, offset);
+            if (opcode == missing) { break; }
+            if (opcode == 300) { ++level_count_; }
+        }
         if (!test_levels_) { level_count_ = std::min(level_count_,static_cast<int>(profiles_.pilot(state_.player).get(pilot_level_offset)) + 1); }
         border_start(); text(11,test_levels_ ? 21 : 1,-1,heading_row); separator(); line(3);
         if (level_page_ == 0) { line(19); } else { text(11,10,previous_level_page); }
@@ -1439,10 +1452,21 @@ private:
                     const auto source = offset + 4 + i * 2;
                     state_.tracks[i] = sequence.at(source) | static_cast<std::uint32_t>(sequence.at(source + 1)) << 8;
                 }
+                if (alternate_music_) {
+                    // The second bank uses track 1 (the data track) for silence.
+                    constexpr auto bank_size = 3;
+                    for (int i = 0; i < bank_size; ++i) {
+                        const auto track = state_.tracks[i + bank_size];
+                        state_.tracks[i] = track == 1 ? 0 : track;
+                    }
+                }
             } else if (opcode == 500) {
                 state_.movie = string_at(sequence, offset + 4);
                 state_.phase = FrontendPhase::briefing;
                 return;
+            } else if (opcode == 501 || opcode == 600) {
+                // Deferred loss movies and Glide fog are consumed outside the menu.
+                continue;
             } else if (opcode == 300) {
                 state_.level_file = string_at(sequence, offset + 4) + ".slv";
                 state_.mission_profile = current_.payload();
@@ -1491,6 +1515,7 @@ private:
 
     Profiles profiles_;
     MenuResources resources_;
+    const bool alternate_music_;
     Menu menu_;
     DeviceCapabilities devices_;
     bool test_levels_ = false;

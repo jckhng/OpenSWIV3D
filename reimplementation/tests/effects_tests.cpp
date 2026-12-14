@@ -1,4 +1,5 @@
 #include "effects_fixture.hpp"
+#include "../src/impact_audio.hpp"
 #include "../src/suspend.hpp"
 #include "../src/input_script.hpp"
 #include "../src/state_types.hpp"
@@ -21,7 +22,73 @@ std::vector<std::uint8_t> bytes(CombatEffects& effects) {
     effects.checkpoint(archive);
     return result;
 }
+void impact_audio() {
+    std::vector<std::int16_t> samples(device_audio_rate, 0);
+    for (auto levels : {OutputLevels{0, 100, 100}, OutputLevels{100, 100, 0}, OutputLevels{}}) {
+        host::ImpactAudio sound;
+        sound.trigger(100);
+        sound.mix(samples, levels, levels.master && levels.effects ? 0 : 255);
+        require(std::all_of(samples.begin(), samples.end(), [](int s) { return s == 0; }),
+                "Muted impact reached device output");
+    }
+    host::ImpactAudio sound;
+    sound.trigger(100);
+    sound.mix(samples, {100, 0, 100}, 255);
+    require(std::any_of(samples.begin(), samples.end(), [](int s) { return s != 0; }),
+            "No impact when only music was muted");
+    std::vector<std::int16_t> tail(256, 1);
+    sound.mix(tail, {}, 255);
+    require(std::all_of(tail.begin(), tail.end(), [](int s) { return s == 1; }),
+            "Impact audio did not stop");
+}
+void destruction() {
+    CombatEffects effects;
+    const auto floor = [](int, int) { return 7 * 256; };
+    effects.destroy({0, floor(0, 0), 0}, 3);
+    require(effects.scorch(0, 0) > effects.scorch(511, 0) && effects.scorch(511, 0) > 0 &&
+                effects.scorch(4, 0) == 0, "Scorch does not follow wrapped terrain");
+    require(effects.impact(0, 0) > 0 && effects.impact(2048 * 256, 0) == 0,
+            "Impact did not attenuate with distance");
+    for (int i = 0; i < 6; ++i) {
+        effects.advance(floor);
+    }
+    require(effects.impact(0, 0) > 0 && effects.particles().empty(),
+            "Missing secondary impact or original particle pool changed");
+    std::vector<std::uint8_t> snapshot;
+    StateArchive writer(snapshot, StateMode::save);
+    effects.destruction_checkpoint(writer);
+    CombatEffects restored;
+    StateArchive reader(snapshot, StateMode::load);
+    restored.destruction_checkpoint(reader);
+    reader.finish();
+    require(effects.scorch(0, 0) == restored.scorch(0, 0), "Lost suspended scorch");
+    std::vector<VisualParticle> visible;
+    for (int i = 0; i < 500; ++i) {
+        visible.clear();
+        effects.append_destruction(visible);
+        std::vector<VisualParticle> copy;
+        restored.append_destruction(copy);
+        require(copy.size() == visible.size(), "Restored destruction count differs");
+        for (std::size_t j = 0; j < copy.size(); ++j) {
+            require(copy[j].position == visible[j].position && copy[j].age == visible[j].age,
+                    "Restored destruction drifted");
+        }
+        effects.advance(floor);
+        restored.advance(floor);
+    }
+    require(!visible.empty() && effects.impact(0, 0) == 0, "Missing wreckage or repeated feedback");
+    for (const auto& p : visible) {
+        require(p.kind == ParticleKind::debris && p.position == p.previous && p.spin == 0 &&
+                    p.position[1] >= floor(0, 0), "Wreckage did not settle on terrain");
+    }
+    for (unsigned i = 0; i < maximum_destruction_sites; ++i) {
+        effects.destroy({static_cast<int>((i + 1) * 512 * 256), 0, 0}, 3);
+    }
+    require(effects.scorch(0, 0) == 0, "Oldest destruction site was not retired");
+}
 void units() {
+    impact_audio();
+    destruction();
     require(flame_opacity(0) == 0 && flame_opacity(32) == 0 && flame_opacity(64) == 0 &&
                 flame_opacity(80) == 0,
             "Flame transparency groups were lost");
@@ -81,6 +148,24 @@ void units() {
     fixture::Effects scene;
     require(scene.effects.particles().size() == maximum_visual_particles,
             "Stress fixture did not fill the particle pool");
+    auto plain = scene.frame, wash = scene.frame;
+    const CombatEffects empty;
+    draw_combat_effects(wash, empty, scene.view, *scene.assets);
+    scene.view.quality = CombatEffectQuality::low;
+    draw_combat_effects(plain, empty, scene.view, *scene.assets);
+    require(plain.pixels == scene.frame.pixels && wash.pixels != plain.pixels &&
+                wash.pixels[63 * 128 + 62] == 10 && wash.pixels[63 * 128 + 65] != 10,
+            "Rotor wash ignored the effects setting or foreground occlusion");
+    CombatEffects site;
+    site.destroy({64 * 256, 0, 512 * 256}, 3);
+    auto view = scene.view;
+    view.wash = {};
+    auto wreck = scene.frame;
+    draw_combat_effects(wreck, site, view, *scene.assets);
+    require(wreck.pixels == scene.frame.pixels, "Low quality drew destruction");
+    view.quality = CombatEffectQuality::high;
+    draw_combat_effects(wreck, site, view, *scene.assets);
+    require(wreck.pixels != scene.frame.pixels, "High quality lost destruction");
     auto low = scene.frame, high = scene.frame;
     scene.view.quality = CombatEffectQuality::low;
     const auto low_stats = draw_combat_effects(low, scene.effects, scene.view, *scene.assets);
@@ -102,6 +187,7 @@ void units() {
         }
     }
     require(changed > 10, "Enhanced effects rendered no visible pixels");
+    scene.view.wash = {};
     auto hidden = scene.frame;
     scene.view.fog = DistanceFog::on;
     scene.view.far_depth = 550;
@@ -193,6 +279,22 @@ void resources(const std::filesystem::path& game, const std::filesystem::path& s
     cache.output = RenderOutput::commands;
     render_session(reference, cache);
     render_session(session, cache);
+    RenderTiming hover;
+    hover.pass = RenderPass::preview;
+    hover.resolution = RenderResolution::r1280x720;
+    hover.combat_effects = CombatEffectQuality::low;
+    const auto still = render_session(session, hover);
+    hover.combat_effects = CombatEffectQuality::high;
+    const auto wash = render_session(session, hover);
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < wash.pixels.size(); ++i) {
+        if (wash.pixels[i] != still.pixels[i]) {
+            ++changed;
+        }
+    }
+    image(wash, output / "hover.ppm");
+    std::cout << "Rotor wash changed " << changed << " pixels\n";
+    require(changed > wash.pixels.size() / 200, "First mission rotor wash is barely visible");
     std::size_t peak = 0, captures = 0;
     for (unsigned tick = 0; tick < 240; ++tick) {
         KeyboardState keys{};

@@ -41,6 +41,7 @@ struct MissionSession {
     std::unique_ptr<Cutscene> cutscene;
     FrontendPlayback frontend_playback = FrontendPlayback::scripted;
     unsigned opening_movie = 0;
+    unsigned splash_updates = 0;
     std::uint32_t menu_updates = 0;
     std::int32_t render_rate = mission_tick_rate;
     std::uint64_t movie_preparation_work = 0;
@@ -63,6 +64,8 @@ void begin_results(MissionSession& session);
 void finish_mission(MissionSession& session);
 void frontend_key(MissionSession& session, std::uint32_t scan, KeyShift shift = KeyShift::released,
                   const KeyboardState& keyboard = {});
+bool can_restart_mission(const MissionSession& session);
+MissionFrame restart_mission(MissionSession& session, RenderTiming timing = {});
 void abort_mission(MissionSession& session);
 void advance_session(MissionSession& session, const KeyboardState& keys, const DeviceInput& devices = {});
 MissionFrame render_session(MissionSession& session, RenderTiming timing = {}, const KeyboardState& shortcut_keys = {});

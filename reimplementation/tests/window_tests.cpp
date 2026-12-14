@@ -344,6 +344,33 @@ void test_native_controls() {
                 api.client.right == 1920 && api.client.bottom == 1080 && window.options().window_width == 1000,
                 "Fullscreen missed monitor bounds or overwrote the windowed geometry");
         require(!window.keys()[0x1c] && window.take_time_reset(), "Alt+Enter leaked into original input");
+        api.queue.push_back({handle(), WM_SYSKEYDOWN, 'N', (1L << 29) | (0x31 << 16)});
+        require(window.poll() && !window.keys()[0x31], "Fullscreen Alt+N leaked into gameplay");
+        require(window.take_native_menu_request() && !window.take_native_menu_request() && window.take_time_reset(),
+                "Fullscreen options shortcut was not consumed once");
+        PadSample pad;
+        pad.connected = true;
+        pad.back = true;
+        window.controller(pad);
+        require(window.take_native_menu_request(), "Controller Back missed fullscreen options");
+        pad.held[static_cast<std::size_t>(PadControl::down)] = true;
+        window.controller(pad);
+        require(!window.take_native_menu_request() && window.keys()[0xd0], "D-pad failed or Back repeated");
+        window.release_input();
+        window.controller(pad);
+        require(!window.keys()[0xd0], "Held navigation leaked on return");
+        auto edited = window.options();
+        edited.controller.bindings[6] = PadControl::r1;
+        edited.audio.music = 60;
+        window.configure(edited);
+        window.input_mode(InputMode::gameplay);
+        pad.held[static_cast<std::size_t>(PadControl::r1)] = true;
+        window.controller(pad);
+        require(window.keys()[0x39] && !window.keys()[0xd0] &&
+                    menu_entry({L"&Native", L"&Audio", L"&Music (CD)", L"60%"}).checked,
+                "Shared settings lost a remap or the desktop checkmark");
+        window.controller({});
+        require(!window.keys()[0x39] && window.take_time_reset(), "Controller disconnect left an action active");
         alt_enter(window, KeyRepeat::repeated);
         require(window.options().mode == WindowMode::borderless && !window.take_time_reset(),
                 "Repeated Alt+Enter toggled fullscreen twice");

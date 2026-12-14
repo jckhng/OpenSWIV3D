@@ -47,6 +47,13 @@ struct Effects {
                     static_cast<std::uint8_t>((background * (16 - opacity) + 100 * opacity) / 16));
             }
         }
+        auto& puff = view.wash.front();
+        puff.particle.kind = detail::ParticleKind::dust;
+        puff.particle.radius = 24;
+        puff.particle.position = {0, 0, 360 * 256};
+        puff.particle.previous = puff.particle.position;
+        puff.table = assets->effects_dust;
+        puff.opacity = 3;
         view.clip = {1, 1, 126, 126};
         view.projection_width = view.projection_height = 127;
         view.quality = CombatEffectQuality::high;

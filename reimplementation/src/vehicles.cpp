@@ -10,7 +10,7 @@ constexpr int helicopter_model = 990, ground_model = 991, wheel_model = 980, ski
 constexpr int station_radius_squared = 15000, station_scan_radius_squared = 6000000;
 constexpr int helicopter_engine_sound = 5000, ground_engine_sound = 5001, hover_engine_sound = 5002;
 int engine_sound(CraftKind craft) {
-    return craft == CraftKind::helicopter ? helicopter_engine_sound : craft == CraftKind::hover ? hover_engine_sound : ground_engine_sound;
+    return craft == CraftKind::helicopter ? helicopter_engine_sound : (craft == CraftKind::hover || craft == CraftKind::skimmer) ? hover_engine_sound : ground_engine_sound;
 }
 constexpr std::array<std::array<int, 3>, 11> wheel_positions{{
     {{-4800,-1500,3000}}, {{4800,-1500,3000}}, {{-4800,-1500,-3000}}, {{4800,-1500,-3000}},
@@ -100,6 +100,14 @@ void Combat::setup_vehicle(CraftKind craft, VehicleSetup setup) {
         return;
     }
     w[19] = ground_model; w[1] = 0x207;
+    if (alien_ground(craft)) {
+        // GAME_player_setup_ uses a single body without wheel actors for R3 and R4.
+        const bool skimmer = craft == CraftKind::skimmer;
+        if (skimmer) { w[19] = 980; }
+        w[26] = static_cast<int>(skimmer ? Behavior::ground_skimmer : Behavior::ground_speeder);
+        state_.sound_events.push_back({state_.tick, state_.player, engine_sound(craft), SoundAction::loop});
+        return;
+    }
     w[26] = static_cast<int>(craft == CraftKind::ski ? Behavior::ground_ski : Behavior::ground_buggy);
     const int count = craft == CraftKind::ski ? 3 : 4;
     const int first = craft == CraftKind::ski ? 4 : state_.craft_set < 2 ? 0 : 7;
@@ -239,6 +247,8 @@ void Combat::vehicle_actor(EntityState& actor) {
     }
     if (w[5] > 0) { --w[5]; }
     auto& flight = state_.flight;
+    const bool skimmer = behavior == Behavior::ground_skimmer;
+    const bool alien = skimmer || behavior == Behavior::ground_speeder;
     flight.power = std::clamp(flight.power, -500, 500);
     flight.steering_force = shift(flight.steering_force * 13, 4);
     flight.power = shift(flight.power * 15, 4);
@@ -246,35 +256,57 @@ void Combat::vehicle_actor(EntityState& actor) {
     const auto& wheels = contact.wheels;
     const int lowest = std::min(1000, *std::min_element(wheels.begin(), wheels.end()));
     if (lowest < 1000) {
-        w[10] = shift(w[10] * (w[20] == 1 ? 14 : 15), 4);
-        w[12] = shift(w[12] * (w[20] == 1 ? 14 : 15), 4);
+        const int drag = alien ? (w[20] == 1 || skimmer ? 60 : 61) : (w[20] == 1 ? 56 : 60);
+        w[10] = shift(w[10] * drag, 6);
+        w[12] = shift(w[12] * drag, 6);
         if (w[20] == 1) { flight.power = 0; }
         w[15] += shift(wheels[1] + wheels[3] - wheels[2] - wheels[0], 9);
         if (w[20] == 3) { w[20] = 0; }
         if (w[20] != 2) { w[14] += shift(wheels[2] + wheels[3] - wheels[0] - wheels[1], 9); }
-        const int force_shift = contact.texture < 4 ? 13 : 11;
-        if (contact.texture < 4 && w[2] > 0) { --w[2]; }
+        const bool water = contact.texture < 4;
+        if (skimmer) { w[19] = water ? 982 : 980; }
+        const int force_shift = skimmer ? (water ? 11 : 12) : (water ? 13 : 11);
+        if (water && !skimmer && w[2] > 0) { --w[2]; }
         if (w[20] != 2 && w[20] != 1) {
-            if (contact.texture >= 4 || behavior == Behavior::ground_buggy) {
-                w[10] += shift(contact.slide_x, contact.texture < 4 ? 10 : 8);
-                w[12] += shift(contact.slide_z, contact.texture < 4 ? 10 : 8);
+            if (!water || behavior == Behavior::ground_buggy || alien) {
+                const int slope_shift = (water ? 10 : 8) + (alien ? 1 : 0);
+                w[10] += shift(contact.slide_x, slope_shift);
+                w[12] += shift(contact.slide_z, slope_shift);
             }
         }
         for (int axis = 0; axis < 3; ++axis) { w[10 + axis] += shift(flight.power * contact.momentum[axis], force_shift); }
         const int speed = std::min(10, shift(std::int64_t(w[10]) * w[10] + std::int64_t(w[12]) * w[12], 18));
         flight.attitude[0] += speed * flight.steering_force;
     } else if (w[20] == 3) { if (w[14] > -50) { w[14] -= 4; } }
-    else if (w[14] < 90) { w[14] += 2; }
+    else if (alien) {
+        if (w[14] < -10) { w[14] += 2; }
+        if (w[14] > 0) { w[14] -= 2; }
+        w[15] += (w[15] < 0) - (w[15] > 0);
+        if (!skimmer) {
+            for (int axis = 0; axis < 3; ++axis) {
+                w[10 + axis] += shift(flight.power * contact.momentum[axis], 16);
+            }
+        }
+    } else if (w[14] < 90) { w[14] += 2; }
     w[11] = shift(w[11] * 15, 4);
-    if (lowest > 0) { w[11] -= 150; }
+    if (lowest > 0) { w[11] -= alien ? 120 : 150; }
     if (lowest < 0) {
-        if (w[11] < -1100) { sound(actor, 4011); }
+        constexpr int landing_speed = -1100, hard_landing_speed = -1900;
+        if (w[11] < landing_speed) {
+            sound(actor, alien && w[11] >= hard_landing_speed ? 4010 : 4011);
+        }
         w[11] = std::max(w[11], 0); w[8] -= lowest;
     }
     const auto square = static_cast<std::uint32_t>(w[10]) * w[10] + static_cast<std::uint32_t>(w[11]) * w[11] + static_cast<std::uint32_t>(w[12]) * w[12];
     state_.object_direction[0] = 7000 + shift(static_cast<std::int32_t>(square), 10) - flight.engine_pitch;
-    flight.engine_pitch += std::min(100, state_.object_direction[0]);
-    if (flight.engine_pitch > 20500) { flight.engine_pitch = 15000; }
+    const int pitch_step = std::min(100, state_.object_direction[0]);
+    if (alien) {
+        flight.engine_pitch += 2 * pitch_step;
+        if (flight.engine_pitch > 41000) { flight.engine_pitch = 35000; }
+    } else {
+        flight.engine_pitch += pitch_step;
+        if (flight.engine_pitch > 20500) { flight.engine_pitch = 15000; }
+    }
 }
 
 void Combat::place_wheels(int steering_step) {
@@ -311,7 +343,7 @@ void Combat::place_wheels(int steering_step) {
     }
 }
 
-void Combat::vehicle_control(const KeyboardState& keys) {
+void Combat::vehicle_control(const KeyboardState& keys, StickLayout layout, GroundControls ground) {
     auto& flight = state_.flight;
     if (flight.control == PlayerControl::disabled) { return; }
     if (flight.control == PlayerControl::ground_transition) { place_wheels(8); return; }
@@ -320,19 +352,38 @@ void Combat::vehicle_control(const KeyboardState& keys) {
     ++flight.control_ticks;
     if (w[20] == 1) { w[20] = 0; }
     flight.wheel_target = 0;
-    const bool analog_turn = flight.controller != ControllerKind::keyboard && flight.axis_bindings[0] != 0;
-    const bool analog_move = flight.controller != ControllerKind::keyboard && flight.axis_bindings[1] != 0;
+    auto axes = motion_axes(flight, layout);
+    if (ground != GroundControls::classic) {
+        // Drive retains right-stick steering as a fallback. Aim reserves it for the primary.
+        if (axes[2] != 0 || ground == GroundControls::aim) {
+            axes[0] = axes[2];
+        }
+    }
+    const bool analog_turn = axes[0] != 0;
+    const bool analog_move = axes[1] != 0;
     if (analog_turn) {
-        const int axis = flight.axes.at(flight.axis_bindings[0] - 1);
-        flight.wheel_target = shift(axis * 100,8);
-        w[13] += shift(axis * 10,8);
+        const int axis = flight.axes.at(axes[0] - 1);
+        if (ground == GroundControls::classic) {
+            flight.wheel_target = shift(axis * 100, 8);
+            w[13] += shift(axis * 10, 8);
+        } else {
+            // Keep fractional yaw only while steering in the same direction.
+            constexpr int unit = 256, yaw_mask = 511;
+            const auto remainder = std::int64_t(flight.attitude[0]) - (w[13] & yaw_mask) * unit;
+            const bool carry = std::abs(remainder) < unit && ((remainder < 0) == (axis < 0));
+            const int turn = axis * 10 + (carry ? static_cast<int>(remainder) : 0);
+            flight.wheel_target = axis * 100 / unit;
+            w[13] += turn / unit;
+            flight.attitude[0] = (w[13] & yaw_mask) * unit + turn % unit;
+        }
     } else {
         if (keys[flight.bindings[0]]) { flight.wheel_target = -40; w[13] -= 4; }
         if (keys[flight.bindings[1]]) { flight.wheel_target = 40; w[13] += 4; }
     }
-    const int acceleration = (keys[flight.bindings[2]] ? 130 : 0) - (keys[flight.bindings[3]] ? 130 : 0);
+    const int thrust = flight.craft == CraftKind::land_speeder ? 210 : 130;
+    const int acceleration = (keys[flight.bindings[2]] ? thrust : 0) - (keys[flight.bindings[3]] ? thrust : 0);
     if (analog_move) {
-        const int axis = flight.axes.at(flight.axis_bindings[1] - 1);
+        const int axis = flight.axes.at(axes[1] - 1);
         flight.power += shift(axis * 260,8);
         if (flight.craft == CraftKind::buggy) { entity(state_.weapons.mounts[5]).words[14] -= shift(axis * 30,8); }
     } else {
@@ -341,7 +392,10 @@ void Combat::vehicle_control(const KeyboardState& keys) {
             for (int i : {5,6}) { entity(state_.weapons.mounts[i]).words[14] -= acceleration / 10; }
         }
     }
-    if ((!analog_move && ((keys[flight.bindings[2]] && keys[flight.bindings[3]]) ||
+    if (ground != GroundControls::classic && (keys[flight.bindings[4]] || keys[flight.bindings[10]])) {
+        flight.power = 0;
+        w[20] = 1;
+    } else if ((!analog_move && ((keys[flight.bindings[2]] && keys[flight.bindings[3]]) ||
          (flight.craft == CraftKind::buggy && keys[flight.bindings[4]]))) ||
         (keys[flight.bindings[10]] && (flight.craft != CraftKind::buggy || !analog_move || w[20] == 0))) { w[20] = 1; }
     if (w[20] != 1) {
@@ -352,7 +406,7 @@ void Combat::vehicle_control(const KeyboardState& keys) {
     }
     if (!keys[flight.bindings[5]]) { flight.previous_heading = w[13]; }
     if (sine(w[13]) * w[10] + cosine(w[13]) * w[12] < -7000) { flight.wheel_target = -flight.wheel_target; }
-    place_wheels(4);
+    if (!alien_ground(flight.craft)) { place_wheels(4); }
 }
 
 void Combat::finish_vehicle() {
@@ -360,6 +414,7 @@ void Combat::finish_vehicle() {
     if (player[20] == 1) { player[20] = 0; }
     state_.flight.power += 130;
     player[13] -= 4;
+    if (alien_ground(state_.flight.craft)) { return; }
     entity(state_.weapons.mounts[5]).words[14] -= 13;
     if (state_.flight.craft == CraftKind::buggy) { entity(state_.weapons.mounts[6]).words[14] -= 13; }
     place_wheels(8);

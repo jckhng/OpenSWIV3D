@@ -74,6 +74,29 @@ void test_ground_response() {
             "Ground impact did not retain damage and vertical impulse");
 }
 
+void test_twin_stick() {
+    using namespace swiv3d;
+    Fixture f;
+    const auto move = [](Fixture& pilot, std::array<int, 3> sticks) {
+        pilot.flight.axes = sticks;
+        detail::control_helicopter(pilot.player, pilot.flight, pilot.keys, pilot.player, StickLayout::twin);
+    };
+    const auto bindings = f.flight.axis_bindings;
+    move(f, {128, 64, 0});
+    require(f.player.words[13] == 248 && f.player.words[14] == -3 && f.player.words[15] == 7,
+            "Left stick failed to strafe and move forward independently of turn");
+    Fixture simultaneous;
+    move(simultaneous, {-128, -64, 64});
+    require(simultaneous.player.words[13] == 250 && simultaneous.player.words[14] == 2 &&
+                simultaneous.player.words[15] == -6, "Independent analog strafe, reverse and turn failed");
+    require(f.flight.controller == ControllerKind::keyboard && f.flight.axis_bindings == bindings,
+            "Using sticks changed the pilot's original controller");
+    Fixture digital;
+    digital.keys[0xcb] = true;
+    move(digital, {0, 128, 0});
+    require(digital.flight.attitude[0] == 248 * 256 - 600, "Idle right stick blocked D-pad steering");
+}
+
 void test_analog_controls() {
     Fixture f;
     f.flight.controller = swiv3d::ControllerKind::joystick;
@@ -100,6 +123,7 @@ int main() {
         test_opposed_and_slide_controls();
         test_ground_response();
         test_analog_controls();
+        test_twin_stick();
         std::cout << "Helicopter control, integration, wrap and ground tests passed\n";
         return 0;
     } catch (const std::exception& error) {

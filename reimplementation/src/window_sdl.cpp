@@ -10,6 +10,13 @@
 #include <iostream>
 #include <utility>
 
+#ifdef _WIN32
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
+#endif
+
 namespace swiv3d::host {
 namespace {
 class FrameStats {
@@ -53,8 +60,6 @@ struct Key {
     SDL_Scancode native;
     unsigned dos;
 };
-constexpr unsigned letter_scans[]{0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
-                                  0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c};
 constexpr Key extra_keys[]{
     {SDL_SCANCODE_ESCAPE, 0x01},       {SDL_SCANCODE_RETURN, 0x1c},      {SDL_SCANCODE_BACKSPACE, 0x0e},
     {SDL_SCANCODE_TAB, 0x0f},          {SDL_SCANCODE_SPACE, 0x39},       {SDL_SCANCODE_MINUS, 0x0c},
@@ -93,6 +98,120 @@ unsigned scan(SDL_Scancode key) {
     }
     return 0;
 }
+
+void set_swap_interval(MotionMode motion) {
+    // Let a late smooth frame present immediately instead of missing another refresh.
+    if (motion != MotionMode::smooth || SDL_GL_SetSwapInterval(-1) != 0) {
+        SDL_GL_SetSwapInterval(1);
+    }
+}
+
+#ifdef _WIN32
+// The game thread lends one frame until its GL commands are submitted. Only the
+// display wait overlaps the next update, so no extra frames queue behind input.
+class GlSwapWorker {
+public:
+    GlSwapWorker(SDL_Window* window, SDL_GLContext context, GlesRenderer& gpu, FrameStats& stats)
+        : window_(window), context_(context), gpu_(gpu), stats_(stats) {}
+
+    bool start() {
+        if (SDL_GL_MakeCurrent(window_, nullptr) != 0) {
+            return false;
+        }
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (const std::system_error&) {
+            // Restore the caller's context below if no thread could be created.
+        }
+        if (thread_.joinable()) {
+            std::unique_lock<std::mutex> guard(mutex_);
+            changed_.wait(guard, [this] { return ready_; });
+            if (active_) {
+                return true;
+            }
+            guard.unlock();
+            thread_.join();
+        }
+        if (SDL_GL_MakeCurrent(window_, context_) != 0) {
+            throw sdl_error("Cannot restore the OpenGL context");
+        }
+        return false;
+    }
+
+    ~GlSwapWorker() {
+        if (!thread_.joinable()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            stopping_ = true;
+        }
+        changed_.notify_one();
+        thread_.join();
+        SDL_GL_MakeCurrent(window_, context_);
+    }
+
+    void present(const MissionFrame& frame, int width, int height, DisplayScaling scaling) {
+        std::unique_lock<std::mutex> guard(mutex_);
+        frame_ = &frame;
+        width_ = width;
+        height_ = height;
+        scaling_ = scaling;
+        changed_.notify_one();
+        changed_.wait(guard, [this] { return !frame_ || failure_; });
+        if (failure_) {
+            std::rethrow_exception(failure_);
+        }
+    }
+
+private:
+    void run() {
+        std::unique_lock<std::mutex> guard(mutex_);
+        active_ = SDL_GL_MakeCurrent(window_, context_) == 0;
+        ready_ = true;
+        changed_.notify_one();
+        if (!active_) {
+            return;
+        }
+        set_swap_interval(MotionMode::smooth);
+        while (true) {
+            changed_.wait(guard, [this] { return frame_ || stopping_; });
+            if (stopping_) {
+                break;
+            }
+            const auto size = frame_->size;
+            try {
+                gpu_.render(*frame_);
+                gpu_.present(width_, height_, scaling_);
+            } catch (...) {
+                failure_ = std::current_exception();
+                changed_.notify_one();
+                break;
+            }
+            frame_ = nullptr;
+            guard.unlock();
+            changed_.notify_one();
+            SDL_GL_SwapWindow(window_);
+            stats_.presented(size);
+            guard.lock();
+        }
+        SDL_GL_MakeCurrent(window_, nullptr);
+    }
+
+    SDL_Window* window_;
+    SDL_GLContext context_;
+    GlesRenderer& gpu_;
+    FrameStats& stats_;
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool ready_ = false, active_ = false, stopping_ = false;
+    const MissionFrame* frame_ = nullptr;
+    int width_ = 0, height_ = 0;
+    DisplayScaling scaling_{};
+    std::exception_ptr failure_;
+};
+#endif
 
 struct GlContext {
     SDL_GLContext value = nullptr;
@@ -146,8 +265,9 @@ public:
             }
             gpu_ =
                 std::make_unique<GlesRenderer>([](const char* name) { return SDL_GL_GetProcAddress(name); }, profile);
-            SDL_GL_SetSwapInterval(1);
-            std::cout << "GPU " << gpu_->driver() << '\n';
+            driver_ = gpu_->driver();
+            configure_display(options_.motion);
+            std::cout << "GPU " << driver_ << '\n';
         } else {
             create(x, y, width, height, flags);
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
@@ -207,11 +327,11 @@ public:
                 break;
             }
             case SDL_CONTROLLERAXISMOTION:
-                if (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
-                    control(PadControl::l2, event.caxis.value > trigger_threshold);
+                if (focused_ && event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
+                    pad_.control(PadControl::l2, event.caxis.value > trigger_threshold);
                 }
-                if (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
-                    control(PadControl::r2, event.caxis.value > trigger_threshold);
+                if (focused_ && event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+                    pad_.control(PadControl::r2, event.caxis.value > trigger_threshold);
                 }
                 break;
             case SDL_CONTROLLERBUTTONDOWN:
@@ -266,12 +386,7 @@ public:
     }
 
     bool focused() const { return focused_ && (SDL_GetWindowFlags(window_.get()) & SDL_WINDOW_MINIMIZED) == 0; }
-    InputDelivery delivery() const {
-        return input_mode_ == InputMode::gameplay ? InputDelivery::gameplay : InputDelivery::menu;
-    }
-    KeyboardState keys() const {
-        return inputs_.keys(delivery());
-    }
+    KeyboardState keys() const { return pad_.keys(); }
     void escape_action(EscapeAction action) { escape_ = action; }
     NativeOptions options() {
         bounds();
@@ -279,62 +394,47 @@ public:
     }
     bool take_time_reset() { return std::exchange(time_reset_, false); }
     RenderBackend backend() const { return options_.renderer; }
-    std::string graphics_driver() const { return gpu_ ? gpu_->driver() : "SDL2 software presentation"; }
+    std::string graphics_driver() const { return driver_; }
 
     bool take_native_menu_request() { return std::exchange(native_menu_requested_,false); }
     void release_input() {
-        inputs_.reset(InputReset::wait_for_release);
-        for (std::size_t index = 0; index < controls_.size(); ++index) {
-            blocked_controls_[index] = blocked_controls_[index] || controls_[index];
-        }
-        wheel_ = false;
+        pad_.release_input();
         time_reset_ = true;
     }
-    void gameplay_bindings(const std::array<std::uint32_t, 11>& bindings) {
-        if (bindings == gameplay_bindings_) {
-            return;
-        }
-        for (auto scan : bindings) {
-            if (scan >= KeyboardState{}.size()) {
-                throw std::runtime_error("Controller binding exceeds keyboard state");
-            }
-        }
-        block_controls();
-        gameplay_bindings_ = bindings;
-    }
+    void gameplay_bindings(const std::array<std::uint32_t, 11>& bindings) { pad_.gameplay_bindings(bindings); }
     void configure(const NativeOptions& options) {
         validate_native_options(options);
         if (options.renderer != options_.renderer) { throw std::runtime_error("Renderer changes require a new window"); }
-        if (options.mode != options_.mode) {
+        const bool mode_changed = options.mode != options_.mode;
+        if (mode_changed) {
+            stop_display();
             if (SDL_SetWindowFullscreen(window_.get(),options.mode == WindowMode::borderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) {
                 throw sdl_error("Cannot change native fullscreen mode");
             }
         }
+        if (gpu_ && (mode_changed || options.motion != options_.motion)) {
+            configure_display(options.motion);
+        }
         if (options.controller.bindings != options_.controller.bindings) {
-            block_controls();
+            pad_.block_controls();
         }
         options_ = options;
-        rebuild_pad();
     }
 
-    void input_mode(InputMode mode) {
-        if (mode == input_mode_) {
-            return;
-        }
-        block_controls();
-        input_mode_ = mode;
-        inputs_.reset(InputSource::text, InputReset::discard);
-        wheel_ = false;
-    }
-    void dispatched() {
-        inputs_.dispatched(delivery());
-    }
+    void input_mode(InputMode mode) { pad_.input_mode(mode); }
+    void dispatched() { pad_.dispatched(); }
 
     void present(const MissionFrame& frame) {
         if (gpu_) {
-            gpu_->render(frame);
             int width = 0, height = 0;
             SDL_GL_GetDrawableSize(window_.get(), &width, &height);
+#ifdef _WIN32
+            if (worker_) {
+                worker_->present(frame, width, height, options_.scaling);
+                return;
+            }
+#endif
+            gpu_->render(frame);
             gpu_->present(width, height, options_.scaling);
             SDL_GL_SwapWindow(window_.get());
             stats_.presented(frame.size);
@@ -367,6 +467,31 @@ public:
     }
 
 private:
+    void stop_display() {
+#ifdef _WIN32
+        if (worker_) {
+            worker_.reset();
+            if (SDL_GL_GetCurrentContext() != context_.value) {
+                throw sdl_error("Cannot restore the OpenGL context");
+            }
+        }
+#endif
+    }
+
+    void configure_display(MotionMode motion) {
+#ifdef _WIN32
+        stop_display();
+        if (motion == MotionMode::smooth) {
+            auto worker = std::make_unique<GlSwapWorker>(window_.get(), context_.value, *gpu_, stats_);
+            if (worker->start()) {
+                worker_ = std::move(worker);
+                return;
+            }
+        }
+#endif
+        set_swap_interval(motion);
+    }
+
     void create(int x, int y, int width, int height, Uint32 flags) {
         window_.reset(
             SDL_CreateWindow("OpenSWIV3D | libsmacker LGPL 2.1+ | see NOTICE.md", x, y, width, height, flags));
@@ -385,35 +510,22 @@ private:
         options_.position = position;
     }
     void release_keys() {
-        inputs_.reset(InputReset::discard);
-        controls_.fill(false);
-        blocked_controls_.fill(false);
-        wheel_ = false;
+        pad_.clear();
         time_reset_ = true;
-    }
-    void block_controls() {
-        for (std::size_t index = 0; index < controls_.size(); ++index) {
-            blocked_controls_[index] = blocked_controls_[index] || controls_[index];
-        }
-        inputs_.reset(InputSource::controller, InputReset::discard);
     }
     void fullscreen() {
         bounds();
         const auto mode = options_.mode == WindowMode::windowed ? WindowMode::borderless : WindowMode::windowed;
+        stop_display();
         if (SDL_SetWindowFullscreen(window_.get(),
                                     mode == WindowMode::borderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0) {
             std::cerr << sdl_error("Cannot change fullscreen mode").what() << '\n';
+            if (gpu_) { configure_display(options_.motion); }
             return;
         }
+        if (gpu_) { configure_display(options_.motion); }
         options_.mode = mode;
         release_keys();
-    }
-    void queue(unsigned scan) {
-        inputs_.push(InputSource::text, scan, true);
-        inputs_.push(InputSource::text, scan, false);
-    }
-    unsigned selected_letter() const {
-        return character_ < 26 ? letter_scans[character_] : character_ == 35 ? 0x0b : 0x02 + character_ - 26;
     }
     void button(int button, bool down) {
         if (!focused_) {
@@ -442,89 +554,11 @@ private:
                                      {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PadControl::down}};
         for (const auto& mapping : mappings) {
             if (mapping.button == button) {
-                control(mapping.control, down);
+                pad_.control(mapping.control, down);
                 return;
             }
         }
     }
-    void control(PadControl button, bool down) {
-        if (!focused_) {
-            return;
-        }
-        const auto index = static_cast<std::size_t>(button);
-        if (controls_[index] == down) {
-            return;
-        }
-        controls_[index] = down;
-        if (!down) {
-            blocked_controls_[index] = false;
-        }
-        if (blocked_controls_[index]) {
-            return;
-        }
-        if (input_mode_ == InputMode::text) {
-            if (!down) {
-                return;
-            }
-            if (button == PadControl::up || button == PadControl::down) {
-                if (wheel_) {
-                    queue(0x0e);
-                }
-                const int direction = button == PadControl::up ? 1 : -1;
-                character_ = wheel_ ? (character_ + direction + 36) % 36 : 0;
-                queue(selected_letter());
-                wheel_ = true;
-            } else if (button == PadControl::a || button == PadControl::right) {
-                character_ = 0;
-                queue(selected_letter());
-                wheel_ = true;
-            } else if (button == PadControl::x || button == PadControl::left) {
-                queue(0x0e);
-                wheel_ = false;
-            } else if (button == PadControl::start) {
-                queue(0x1c);
-            } else if (button == PadControl::b) {
-                queue(0x01);
-            }
-            return;
-        }
-        rebuild_pad();
-    }
-    void rebuild_pad() {
-        auto physical = controls_;
-        for (std::size_t index = 0; index < physical.size(); ++index) {
-            physical[index] = physical[index] && !blocked_controls_[index];
-        }
-        KeyboardState keys{};
-        const auto held = [&](PadControl source) { return pad_control_held(source, physical); };
-        const auto put = [&](unsigned scan, bool down) {
-            if (scan != 0 && down) {
-                keys.at(scan) = true;
-            }
-        };
-        if (input_mode_ == InputMode::gameplay) {
-            for (std::size_t action = 0; action < retained_binding_count; ++action) {
-                put(gameplay_bindings_[action], held(options_.controller.bindings[action]));
-            }
-            put(pause_scan, held(options_.controller.bindings[pad_pause_action]));
-            put(0x01, held(options_.controller.bindings[pad_abort_action]));
-        } else if (input_mode_ != InputMode::text) {
-            put(0x1c, held(PadControl::start));
-            put(0x01, held(PadControl::b));
-            if (input_mode_ != InputMode::capture) {
-                put(0xc8, held(PadControl::up));
-                put(0xd0, held(PadControl::down));
-                put(0xcb, held(PadControl::left));
-                put(0xcd, held(PadControl::right));
-                put(0x1c, held(PadControl::a));
-                put(0x0e, held(PadControl::x));
-            }
-        }
-        for (unsigned scan = 0; scan < keys.size(); ++scan) {
-            inputs_.push(InputSource::controller, scan, keys[scan]);
-        }
-    }
-
     SdlSubsystem runtime_{SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER};
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window_{nullptr, SDL_DestroyWindow};
     GlContext context_;
@@ -533,17 +567,17 @@ private:
     std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture_{nullptr, SDL_DestroyTexture};
     NativeOptions options_;
     FrameStats stats_;
+    std::string driver_ = "SDL2 software presentation";
+#ifdef _WIN32
+    std::unique_ptr<GlSwapWorker> worker_;
+#endif
     FrameSize texture_size_{};
     std::vector<std::uint32_t> pixels_;
     NativeInput inputs_;
-    std::array<bool, pad_control_count> controls_{}, blocked_controls_{};
-    std::array<std::uint32_t, 11> gameplay_bindings_{
-        {0xcb, 0xcd, 0xc8, 0xd0, 0x33, 0x34, 0x39, 0x32, 0xc9, 0xd1, 0x1d}};
+    PadInput pad_{inputs_, options_.controller};
     bool native_menu_requested_ = false;
     EscapeAction escape_ = EscapeAction::quit;
-    InputMode input_mode_ = InputMode::menu;
-    bool open_ = true, focused_ = true, time_reset_ = false, wheel_ = false;
-    int character_ = 0;
+    bool open_ = true, focused_ = true, time_reset_ = false;
 };
 
 Window::Window(NativeOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {}

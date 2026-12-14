@@ -28,4 +28,5 @@ Optional SDL2 host builds link against SDL2, Copyright (C) 1997-2026 Sam Lanting
 and contributors, under the zlib license. SDL2 is available from
 https://www.libsdl.org/ and https://github.com/libsdl-org/SDL/tree/SDL2.
 Keep the matching SDL2 license with redistributed SDL2 libraries.
-The default Windows package uses the Win32 host.
+The windows-sdl package includes SDL2.dll and its matching SDL2-LICENSE.txt.
+The separate Win32 package does not include SDL2.

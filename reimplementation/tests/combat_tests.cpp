@@ -50,6 +50,154 @@ void test_direction_scratch_alias() {
     require(world.state.node_range == 9, "Direction test lost the prior shared X/Z values or 32-bit square wrap");
 }
 
+void test_alien_boss() {
+    using namespace swiv3d;
+    World world;
+    world.add(2999, Behavior::dummy_craft, 0x40, 99999);
+    world.add(2998, Behavior::alien_base, 0x42002, 2000).words[23] = 2999;
+    world.add(2997, Behavior::alien_drone, 0x41001, 99999).words[23] = 2998;
+    world.state.objective_targets = {{2998,0}};
+    world.state.objectives = 1;
+    world.state.entities.front().words[1] = 0x40;
+    detail::Combat simulation(world.state, [](int,int) { return 0; }, [](std::uint32_t id) {
+        std::vector<std::uint8_t> resource(36);
+        if (id == 107) { resource[7 * 4] = 4; }
+        return resource;
+    });
+    simulation.advance({});
+    auto& core = world.state.entities[2].words;
+    require(core[16] == 0 && world.state.entities[3].words[14] == -128, "Inactive Alien boss or drone");
+    core[20] = 104;
+    core[5] = 291;
+    for (int i = 0; i < 34; ++i) { simulation.advance({}); }
+    require(world.state.shots == 8, "Alien boss did not fire its radial volley");
+    core[2] = 0;
+    simulation.advance({});
+    require(world.state.objective_targets.size() == 3 && world.state.finish == FinishKind::none,
+            "Alien boss split ended the mission prematurely");
+    for (auto& actor : world.state.entities) {
+        if (actor.words[26] == static_cast<int>(Behavior::alien_gun)) { actor.words[2] = 0; }
+    }
+    simulation.advance({});
+    require(world.state.objective_targets.empty() && world.state.finish == FinishKind::success,
+            "Destroying Alien boss parts did not end the mission");
+}
+
+void test_alien_landings() {
+    using namespace swiv3d;
+    for (auto craft : {CraftKind::land_speeder, CraftKind::skimmer}) {
+        for (int velocity : {0, -120, -1173, -1174, -2026, -2027}) {
+            World world;
+            auto& player = world.state.entities.front().words;
+            player[8] = 0;
+            player[11] = velocity;
+            world.state.craft_set = 4;
+            detail::Combat simulation(world.state, [](int,int) { return 1; }, [](std::uint32_t) {
+                return std::vector<std::uint8_t>(32);
+            }, {}, {}, craft);
+            world.state.sound_events.clear();
+            simulation.advance({});
+            const auto& events = world.state.sound_events;
+            // The velocity gate is applied after 15/16 vertical damping.
+            if (velocity >= -1173) {
+                require(events.empty(), "Ordinary terrain contact replayed the landing sound");
+            } else {
+                require(events.size() == 1 && events.front().sound == (velocity < -2026 ? 4011 : 4010),
+                        "Alien landing sound has the wrong impact threshold");
+            }
+            require(world.state.flight.engine_pitch == 200, "Alien engine pitch used the classic ramp");
+        }
+    }
+}
+
+void test_first_contact() {
+    using namespace swiv3d;
+    World world;
+    world.add(2999, Behavior::dummy_craft, 1, 1000).words[13] = 16;
+    auto& player = world.state.entities.front().words;
+    player[20] = 585;
+    player[24] = 2999;
+    player[26] = static_cast<int>(Behavior::alien_intro);
+    auto& flight = world.state.flight;
+    flight.craft = CraftKind::hover;
+    flight.control = PlayerControl::disabled;
+    flight.weapon_hold = true;
+    auto simulation = world.simulation();
+    simulation.advance({});
+    const auto& events = world.state.sound_events;
+    require(std::any_of(events.begin(), events.end(), [](const auto& e) {
+        return e.sound == 5002 && e.action == SoundAction::stop;
+    }), "Intro crash left the hover engine playing");
+    world.state.sound_events.clear();
+    for (int i = 0; i < 29; ++i) { simulation.advance({}); }
+    require(flight.control == PlayerControl::disabled, "First Contact gave control before the handoff");
+    simulation.advance({});
+    require(flight.control == PlayerControl::normal && !flight.weapon_hold &&
+            flight.craft == CraftKind::land_speeder && world.state.camera_jump &&
+            world.state.entities.front().words[13] == 16, "First Contact retained the crashing aircraft view");
+    require(events.size() == 1 && events.front().action == SoundAction::loop && events.front().sound == 5001,
+            "First Contact restarted or stopped the wrong engine");
+}
+
+void test_alien_vehicles() {
+    using namespace swiv3d;
+    for (auto craft : {CraftKind::land_speeder, CraftKind::skimmer}) {
+        for (auto station : {Behavior::none, Behavior::skimmer_station, Behavior::hover_station}) {
+            World world;
+            const bool water = station == Behavior::none;
+            world.state.craft_set = 4;
+            world.state.water_flags = water ? 2 : 0;
+            world.state.entities.front().words[8] = 0;
+            if (!water) { world.add(2999, station, 1, 1000).words[22] = world.state.player; }
+            detail::Combat simulation(world.state, [](int,int) { return 0; }, [](std::uint32_t id) {
+                return std::vector<std::uint8_t>(id == 102 ? 512 * 512 : 32);
+            }, {}, {}, craft);
+            simulation.advance({});
+            if (water) {
+                const auto& player = world.state.entities.front().words;
+                const bool skimmer = craft == CraftKind::skimmer;
+                require(player[19] == (skimmer ? 982 : 991), "Alien water model mismatch");
+                require(player[2] == (skimmer ? 496 : 495), "Alien water damage mismatch");
+                continue;
+            }
+            require(world.state.flight.control == PlayerControl::disabled, "Station did not start exchange");
+            for (int tick = 0; tick < 122; ++tick) { simulation.advance({}); }
+            const auto expected = station == Behavior::hover_station ? CraftKind::hover :
+                craft == CraftKind::land_speeder ? CraftKind::skimmer : CraftKind::land_speeder;
+            require(world.state.flight.craft == expected && world.state.flight.control == PlayerControl::normal &&
+                    !world.state.flight.weapon_hold, "Station did not return control");
+        }
+    }
+}
+
+void test_exchange_across_cell_boundary() {
+    using namespace swiv3d;
+    World world;
+    world.state.craft_set = 4;
+    auto& station = world.add(2999, Behavior::skimmer_station, 1, 1000).words;
+    auto& player = world.state.entities.front().words;
+    // First Contact's western station sits 19 world units inside the next cell.
+    station[7] = (512 + 19) * 256;
+    player[7] = station[7] - 65 * 256;
+    station[8] = player[8] = 0;
+    world.state.grid[0] = world.state.player;
+    world.state.grid[1] = 2999;
+    station[0] = no_entity;
+    station[22] = world.state.player;
+    detail::Combat simulation(world.state, [](int, int) { return 0; }, [](std::uint32_t) {
+        return std::vector<std::uint8_t>(32);
+    }, {}, {}, CraftKind::land_speeder);
+    simulation.advance({});
+    require(world.state.flight.control == PlayerControl::disabled, "Boundary exchange did not start");
+    for (int tick = 0; tick < 122; ++tick) {
+        simulation.advance({});
+    }
+    const auto& flight = world.state.flight;
+    require(flight.craft == CraftKind::skimmer && flight.control == PlayerControl::normal &&
+                !flight.weapon_hold && world.state.entities[1].words[20] == 900,
+            "Changing cell order skipped the exchange completion signal");
+}
+
 void test_ski_water_contacts() {
     for (const auto wet : {false,true}) {
         World world;
@@ -771,6 +919,92 @@ void test_analog_ground_controls() {
     }
 }
 
+void test_partial_ground_steering() {
+    using namespace swiv3d;
+    for (auto craft : {CraftKind::buggy, CraftKind::ski, CraftKind::land_speeder, CraftKind::skimmer}) {
+        for (auto mode : {GroundControls::drive, GroundControls::aim}) {
+            for (int direction : {-1, 1}) {
+                World world;
+                auto& flight = world.state.flight;
+                flight.craft = craft;
+                world.state.entities.front().words[1] |= 0x80000;
+                for (int i = 0; i < 4; ++i) {
+                    world.add(2999 - i, Behavior::wheel, 0x80040, 0);
+                    world.state.weapons.mounts[3 + i] = 2999 - i;
+                }
+                auto simulation = world.simulation();
+                auto& yaw = world.state.entities.front().words[13];
+                yaw = direction > 0 ? 510 : 2;
+                const int start = yaw;
+                flight.axes = {direction * 64, 0, 0};
+                for (int i = 0; i < 10; ++i) { simulation.advance({}, StickLayout::twin, mode); }
+                require(yaw == start + direction * 25, "Half stick lost fractional ground steering");
+                flight.axes = {direction * 8, 0, 0};
+                for (int i = 0; i < 16; ++i) { simulation.advance({}, StickLayout::twin, mode); }
+                require(yaw == start + direction * 30, "Small steering correction stalled or overshot");
+                flight.axes = {0, 0, direction * 64};
+                for (int i = 0; i < 4; ++i) { simulation.advance({}, StickLayout::twin, mode); }
+                const int fallback = mode == GroundControls::aim ? 0 : 10;
+                require(yaw == start + direction * (30 + fallback), "Right stick used incorrect ground steering");
+                flight.axes = {};
+                simulation.advance({}, StickLayout::twin, mode);
+                require(yaw == start + direction * (30 + fallback), "Centred stick kept turning");
+                flight.axes = {direction * 8, 0, 0};
+                simulation.advance({}, StickLayout::twin, mode);
+                flight.axes = {-direction * 128, 0, 0};
+                simulation.advance({}, StickLayout::twin, mode);
+                require(yaw == start + direction * (25 + fallback), "A reversal lost a full-stick steering step");
+            }
+        }
+    }
+}
+
+void test_ground_sticks() {
+    using namespace swiv3d;
+    for (auto craft : {CraftKind::buggy, CraftKind::ski}) {
+        for (auto mode : {GroundControls::classic, GroundControls::drive, GroundControls::aim}) {
+            World world;
+            world.state.entities.front().words[1] |= 0x80000;
+            auto& flight = world.state.flight;
+            flight.craft = craft;
+            flight.bindings[4] = 0x33;
+            flight.axes = {-128, 128, 128};
+            for (int i = 0; i < 4; ++i) {
+                world.add(2999 - i, Behavior::wheel, 0x80040, 0);
+                world.state.weapons.mounts[3 + i] = 2999 - i;
+            }
+            auto simulation = world.simulation();
+            KeyboardState keys{};
+            keys[0x39] = true;
+            for (int tick = 0; tick < 3; ++tick) {
+                simulation.advance(keys, StickLayout::twin, mode);
+            }
+            const int turn = mode == GroundControls::classic ? 5 : -5;
+            require(flight.wheel_target == turn * 10 && world.state.entities.front().words[13] == turn * 3,
+                    "Ground steering used the wrong stick");
+            require(world.state.shots == 2, "Independent aim changed the burst cadence");
+            for (const auto& actor : world.state.entities) {
+                if (actor.words[26] == static_cast<int>(Behavior::bullet)) {
+                    require(actor.words[13] == turn * 2 + (mode == GroundControls::aim ? 128 : 0),
+                            "Ground aim and hull heading were coupled");
+                }
+            }
+            keys[0x33] = true;
+            simulation.advance(keys, StickLayout::twin, mode);
+            const bool braking = mode != GroundControls::classic;
+            require((world.state.entities.front().words[20] == 1) == braking &&
+                        (!braking || flight.power == 0),
+                    "Ground brake did not override the throttle");
+            keys.fill(false);
+            flight.axes = {0, 0, 128};
+            simulation.advance(keys, StickLayout::twin, mode);
+            require(world.state.entities.front().words[20] == 0 &&
+                        flight.wheel_target == (mode == GroundControls::aim ? 0 : 50),
+                    "Brake release or right-stick steering fallback failed");
+        }
+    }
+}
+
 void test_ground_and_hover_mounts() {
     for (const auto craft : {swiv3d::CraftKind::buggy,swiv3d::CraftKind::ski,swiv3d::CraftKind::hover}) {
         World world;
@@ -1046,6 +1280,11 @@ void test_offscreen_node_release() {
 int main() {
     try {
         test_direction_scratch_alias();
+        test_alien_boss();
+        test_alien_landings();
+        test_first_contact();
+        test_alien_vehicles();
+        test_exchange_across_cell_boundary();
         test_ski_water_contacts();
         test_ground_engine_scratch_alias();
         test_changeover_scan_counter();
@@ -1085,6 +1324,8 @@ int main() {
         test_intruder_without_patrol_node();
         test_ground_and_hover_mounts();
         test_analog_ground_controls();
+        test_partial_ground_steering();
+        test_ground_sticks();
         test_booster_and_glider();
         test_airborne_reacquisition_delay();
         test_ground_second_pod_alias();

@@ -1,5 +1,6 @@
 #include "hud.hpp"
 #include "alpha.hpp"
+#include "entity_index.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -81,18 +82,23 @@ public:
         : frame_(frame), request_(request), state_(state), map_(map), palette_(palette),
           presenter_(frame.pixels, alpha, AlphaDestination::ram, frame.size, frame.raster.get(),
                      {options.hud_scale, 0, 0, 0, 0, OverlayLayout::anchored}),
-          markers_(markers), alpha_(alpha), options_(options) {
+          markers_(markers), alpha_(alpha), options_(options), entities_(state) {
         for (auto id : {strings_id, icons_id, energy_id, font_id, widths_id, map_dial_id, map_shell_id, map_arrow_id}) {
             resources_.emplace(id, globals.load(id));
         }
-        for (const auto& entity : state.entities) {
-            entities_.emplace(entity.slot, &entity);
-        }
     }
 
-    void draw() {
+    void draw(int ground_aim) {
         frame_.world_pixels = frame_.pixels;
         const auto& player = entities_.at(state_.player)->words;
+        if (player[26] == static_cast<int>(Behavior::alien_intro)) {
+            if (frame_.size.width > image_width) {
+                text("Autopilot", 160, 350, Align::center);
+            }
+            frame_.objective_heading = hud_objective_heading(state_);
+            frame_.stats_pixels = frame_.pixels;
+            return;
+        }
         if ((player[1] & 0x200) != 0) {
             inventory();
             std::ostringstream score;
@@ -111,7 +117,7 @@ public:
             text(string(200, request_.level), 160, 10, Align::center, available);
         }
         frame_.stats_pixels = frame_.pixels;
-        minimap();
+        minimap(ground_aim);
     }
 
     void debug_coordinates(int counter) const {
@@ -249,7 +255,34 @@ private:
         plot(x, y - 1, colour);
     }
 
-    void minimap() {
+    void aim_line(int ground_aim) const {
+        // Each mission has its own palette. Keep the sight legible over land and snow.
+        int brightest = -1, darkest = 256;
+        std::uint8_t ink = 0, shadow = 0;
+        for (unsigned i = 0; i < palette_bytes; i += 3) {
+            const auto rgb = frame_.palette.begin() + i;
+            const auto range = std::minmax_element(rgb, rgb + 3);
+            if (*range.first > brightest) {
+                brightest = *range.first;
+                ink = static_cast<std::uint8_t>(i / 3);
+            }
+            if (*range.second < darkest) {
+                darkest = *range.second;
+                shadow = static_cast<std::uint8_t>(i / 3);
+            }
+        }
+        const int dx = sine(ground_aim), dz = cosine(ground_aim);
+        for (int radius = 5; radius <= 19; radius += 2) {
+            const int x = 34 + shift(radius * dx, 8);
+            const int y = 55 - shift(shift(radius * dz, 8) * 427, 8);
+            presenter_.put(x + 1, y + 1, shadow);
+            presenter_.put(x + 1, y, shadow);
+            presenter_.put(x, y, ink);
+            presenter_.put(x, y - 1, ink);
+        }
+    }
+
+    void minimap(int ground_aim) {
         const auto& player = entities_.at(state_.player)->words;
         const int heading = hud_objective_heading(state_);
         frame_.objective_heading = heading;
@@ -317,6 +350,9 @@ private:
             pair(x + 32, 51 - y, colour);
             pair(x + 32, 53 - y, colour);
         }
+        if (ground_aim != 0) {
+            aim_line(ground_aim);
+        }
         const auto direction = shift(-yaw, 2);
         presenter_.draw(resource(map_arrow_id), 0, 0, shift(-(yaw - heading), 2) & 127);
         presenter_.draw(resource(map_dial_id), 0, 0, direction & 31);
@@ -333,7 +369,7 @@ private:
     const std::vector<std::uint8_t>& alpha_;
     PresentationOptions options_;
     std::map<std::uint32_t, std::vector<std::uint8_t>> resources_;
-    std::map<int, const EntityState*> entities_;
+    EntityIndex entities_;
 };
 
 }
@@ -368,8 +404,8 @@ int hud_objective_heading(const MissionState& state) {
 void draw_initial_hud(MissionFrame& frame, const Archive& globals, const FrontendState& request,
                       const MissionState& state, const std::vector<std::uint8_t>& map,
                       const std::vector<std::uint8_t>& alpha, const std::vector<std::uint8_t>& palette,
-                      MapMarkers markers, PresentationOptions options) {
-    Hud(frame, globals, request, state, map, alpha, palette, markers, options).draw();
+                      MapMarkers markers, PresentationOptions options, int ground_aim) {
+    Hud(frame, globals, request, state, map, alpha, palette, markers, options).draw(ground_aim);
 }
 
 void draw_debug_coordinates(MissionFrame& frame, const Archive& globals, const MissionState& state,

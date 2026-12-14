@@ -62,6 +62,48 @@
       "status": "implemented with headless validation passed",
       "deliverables": ["Versioned optional asset-pack manifest", "Model, texture and effect overrides", "Fallback resource resolution", "Low-poly replacement trees with distance-based detail"],
       "acceptance": ["Missing and malformed pack handling", "Transforms and collision integration", "Dense scenery and distance transitions", "Pack-free capture parity", "Source and asset-license review"]
+    },
+    {
+      "phase": 9,
+      "name": "Ground vehicle controls",
+      "status": "implemented, physical controller playtest pending",
+      "deliverables": ["Drive and Classic steering", "Braking under throttle", "Optional independent primary aim with radar indicator"],
+      "acceptance": ["Buggy and ski input tests", "Pilot and helicopter controls preserved", "Mission three steering and braking check"]
+    },
+    {
+      "phase": 10,
+      "name": "Paused tactical map",
+      "status": "implemented, playtest pending",
+      "deliverables": ["Player heading and terrain", "Current objectives and discovered pickups", "Vehicle station visibility toggle", "Three zoom levels"],
+      "acceptance": ["World seam and zoom tests", "Pause navigation and return", "Mission three exchange markers"]
+    },
+    {
+      "phase": 11,
+      "name": "Smooth rendering and frame pacing",
+      "status": "implemented, physical device measurements pending",
+      "deliverables": ["Bounded entity indexing for interpolation, HUD and rendering", "Recheck presentation timing after updates"],
+      "acceptance": ["Sparse and newly spawned entity tests", "Frame comparison at 720p", "Controlled timing checks"]
+    },
+    {
+      "phase": 12,
+      "name": "Installation and campaign identity",
+      "status": "implemented, additional real editions pending",
+      "deliverables": ["Inspect campaign resources", "Separate frontend saves by data ID"],
+      "acceptance": ["Original data and save routes", "Damaged installation", "Synthetic 25-mission table"]
+    },
+    {
+      "phase": 13,
+      "name": "Recent gameplay replay",
+      "status": "implemented with headless and hidden window checks",
+      "deliverables": ["Bounded recording", "Separate replay session", "Headless verification and frame export"],
+      "acceptance": ["Buffer rotation", "Final mission state", "Corrupt clip rejection", "Resume live play"]
+    },
+    {
+      "phase": 14,
+      "name": "Terrain filtering and presentation",
+      "status": "implemented, physical playtest pending",
+      "deliverables": ["Palette-aware bilinear and mipmapped terrain", "Haze and staggered scenery changes", "Presentation clock adjustment"],
+      "acceptance": ["Software and OpenGL comparisons", "Unchanged depth, game state and controlled audio", "720p timing sample"]
     }
   ],
   "phase_gate": ["Usable integrated build", "Focused automated tests", "Fixed original captures where applicable", "Controlled audio and gameplay-state checks", "Source and package privacy review", "Recorded performance and remaining qualifications"]

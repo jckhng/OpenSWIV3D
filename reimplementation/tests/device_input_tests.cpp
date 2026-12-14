@@ -41,6 +41,7 @@ int main() {
         clock_ms = 1000; connected = 2;
         sample.Gamepad = {XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_X,31,30,-32768,32767,8689,0};
         auto state = input.poll(InputFocus::foreground,PointerMode::free);
+        require(state.stick_layout == swiv3d::StickLayout::twin && state.ground == swiv3d::GroundControls::drive, "XInput did not enable twin stick");
         require(state.joystick_connected && state.joystick == std::array<int,3>{-128,128,0} &&
                 state.joystick_buttons == std::array<bool,4>{true,true,true,false},"XInput axis, trigger or button mapping differs");
         state = input.poll(InputFocus::background,PointerMode::free);
@@ -51,6 +52,15 @@ int main() {
         require(!state.joystick_connected && state.joystick == std::array<int,3>{},"Disconnect retained controller input");
         connected = 0; clock_ms += 1000;
         require(input.poll(InputFocus::foreground,PointerMode::free).joystick_connected,"Controller reconnection failed");
+        sample.Gamepad.wButtons = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_DPAD_DOWN;
+        const auto pad = input.sample_controller();
+        require(pad.back && pad.held[static_cast<std::size_t>(swiv3d::host::PadControl::down)],
+                "XInput menu buttons lost");
+        const auto sampled = polls;
+        swiv3d::host::ControllerOptions options;
+        options.invert_y = true;
+        state = input.poll(InputFocus::foreground, PointerMode::free, options);
+        require(state.joystick[1] == -128 && polls == sampled, "Axes did not use the remapped pad sample");
         buttons = static_cast<short>(0x8000);
         state = input.poll(InputFocus::foreground,PointerMode::relative);
         require(state.mouse == std::array<int,3>{} && state.mouse_buttons[0],"Pointer capture jumped on entry");

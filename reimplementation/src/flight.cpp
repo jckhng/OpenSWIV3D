@@ -92,15 +92,17 @@ void body(std::array<std::int32_t, 27>& w, FlightState& flight,
     w[6] = add(w[6], 1);
 }
 
-void control(EntityState& player, FlightState& flight, const KeyboardState& keys, const EntityState& target) {
+void control(EntityState& player, FlightState& flight, const KeyboardState& keys, const EntityState& target,
+             StickLayout layout) {
     auto& w = player.words;
     const auto held = [&](Binding binding) { return keys.at(flight.bindings[binding]); };
     int pitch = 0;
     int bank = 0;
     int turn = 0;
     ++flight.control_ticks;
-    const auto analog = [&](std::size_t role) { return flight.controller != ControllerKind::keyboard && flight.axis_bindings[role] != 0; };
-    const auto axis = [&](std::size_t role) { return flight.axes.at(flight.axis_bindings[role] - 1); };
+    const auto axes = motion_axes(flight, layout);
+    const auto analog = [&](std::size_t role) { return axes[role] != 0; };
+    const auto axis = [&](std::size_t role) { return flight.axes.at(axes[role] - 1); };
     if (analog(1)) { pitch = axis(1) * 10; }
     else {
         if (held(forward)) { pitch += pitch_input; }
@@ -150,7 +152,7 @@ void control(EntityState& player, FlightState& flight, const KeyboardState& keys
 void advance_helicopter(EntityState& player, FlightState& flight, const KeyboardState& keys,
                         const std::function<std::int32_t(std::int32_t, std::int32_t)>& height) {
     body(player.words, flight, height);
-    control(player, flight, keys, player);
+    control(player, flight, keys, player, StickLayout::pilot);
 }
 
 void move_helicopter(EntityState& player, FlightState& flight,
@@ -164,8 +166,9 @@ void move_aircraft(EntityState& actor, int clearance,
     body(actor.words, scratch, height, clearance);
 }
 
-void control_helicopter(EntityState& player, FlightState& flight, const KeyboardState& keys, const EntityState& target) {
-    control(player, flight, keys, target);
+void control_helicopter(EntityState& player, FlightState& flight, const KeyboardState& keys,
+                        const EntityState& target, StickLayout layout) {
+    control(player, flight, keys, target, layout);
 }
 
 void search_flight_target(MissionState& state) {

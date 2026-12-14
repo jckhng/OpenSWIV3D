@@ -443,6 +443,15 @@ int run_session_tests(int argc,char** argv) {
                     world.flight.attitude[0] != initial.attitude[0] &&
                     world.flight.control_ticks > initial.control_ticks && world.weapons.primary_held,
                 "Retained joystick input did not steer and fire in the actual mission");
+        const auto pilot_axes = world.flight.axis_bindings;
+        input.stick_layout = StickLayout::twin;
+        input.joystick = {-128, 64, 32};
+        const auto heading = world.flight.attitude[0];
+        detail::advance_session(session, {}, input);
+        world = session.mission->state();
+        require(world.flight.attitude[0] == heading + 32 * 8 && world.flight.axis_bindings == pilot_axes &&
+                    world.flight.controller == ControllerKind::joystick && world.weapons.primary_held,
+                "Twin stick did not override pilot axes for a single mission tick");
         const auto before_menu = detail::render_session(session).camera_controls;
         detail::frontend_key(session,0x58);
         const auto tick = world.tick;

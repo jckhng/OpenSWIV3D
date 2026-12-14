@@ -2,6 +2,7 @@
 
 #include "swiv3d/mission.hpp"
 #include "native_options.hpp"
+#include "pad_input.hpp"
 #include <string>
 
 namespace swiv3d::host {
@@ -20,8 +21,6 @@ inline void expand_pixels(const MissionFrame& frame, std::vector<std::uint32_t>&
         pixels[i] = colours[frame.pixels[i]];
     }
 }
-
-enum class InputMode { menu, gameplay, text, capture };
 
 enum class EscapeAction { quit, forward };
 enum class SessionAction { none, suspend, resume };
@@ -42,11 +41,11 @@ public:
     void input_mode(InputMode mode);
     void dispatched();
     void release_input();
-#ifdef SWIV3D_SDL_HOST
     bool take_native_menu_request();
     void configure(const NativeOptions& options);
     void gameplay_bindings(const std::array<std::uint32_t, 11>& bindings);
-#else
+#ifndef SWIV3D_SDL_HOST
+    void controller(const struct PadSample& sample);
     SessionAction take_session_action();
     void notice(std::string message);
 #endif

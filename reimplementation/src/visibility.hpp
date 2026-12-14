@@ -12,9 +12,14 @@ constexpr int depth_scale = 256;
 struct FogRange {
     int start, end;
 };
+inline FogRange fog_range(int far_depth, DistanceFog mode) {
+    if (mode == DistanceFog::haze) {
+        return {std::min(far_depth / 3, original_draw_depth / 2), far_depth * 19 / 20};
+    }
+    return {far_depth / 2, far_depth * 9 / 10};
+}
 inline FogRange fog_range(DrawDistance distance) {
-    const auto far = draw_limits(distance).depth;
-    return {far / 2, far * 9 / 10};
+    return fog_range(draw_limits(distance).depth, DistanceFog::on);
 }
 inline int fog_intensity(int depth, FogRange range) {
     if (depth <= range.start) {

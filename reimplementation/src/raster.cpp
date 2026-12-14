@@ -13,14 +13,28 @@ bool reads_background(RasterOp operation) {
 }
 
 RasterScene::RasterScene(FrameSize size, std::shared_ptr<const RasterAssets> assets, RasterDepthMode depth,
-                         RasterLightMode lighting)
+                         RasterLightMode lighting, std::shared_ptr<RasterScene> previous)
     : light_mode_(lighting), depth_mode_(depth), size_(size), assets_(std::move(assets)) {
     if (size.width <= 0 || size.height <= 0 || !assets_) {
         throw std::runtime_error("Invalid raster scene");
     }
+    // Retained captures must stay immutable. Reuse only an unobserved frame's allocations.
+    if (previous && previous.use_count() == 1) {
+        previous->finish();
+        spans_.swap(previous->spans_);
+        depths_.swap(previous->depths_);
+        lights_.swap(previous->lights_);
+        batches_.swap(previous->batches_);
+        spans_.clear();
+        depths_.clear();
+        lights_.clear();
+        batches_.clear();
+        written_.swap(previous->written_);
+        generation_ = previous->generation_;
+    }
     written_.resize(static_cast<std::size_t>(size.width) * size.height);
-    // A 640-wide mission commonly emits around 30,000 spans, plus optional sidecars.
-    constexpr std::size_t spans_per_column = 48;
+    // Open terrain at maximum range can exceed 100,000 spans at 720p.
+    const std::size_t spans_per_column = size.width >= 1280 ? 96 : 48;
     const auto capacity = size.width * spans_per_column;
     spans_.reserve(capacity);
     if (depth_mode_ == RasterDepthMode::camera) {
@@ -108,6 +122,7 @@ void RasterScene::append(RasterSpan span, RasterDepth depth, RasterLight light) 
     const auto source = separate_source ? clipped({span.u, span.y, span.width, span.height}) : area;
     if (pending_.count != 0 &&
         (pending_.background != background ||
+         ((spans_[pending_.first].flags ^ span.flags) & raster_depth_test) != 0 ||
          (background && (overlaps(area) || (separate_source && overlaps(source)))))) {
         finish();
     }
@@ -127,6 +142,34 @@ void RasterScene::append(RasterSpan span, RasterDepth depth, RasterLight light) 
         depths_.push_back(depth);
     }
     ++pending_.count;
+}
+
+void RasterScene::append_terrain(const TerrainBatch& batch, int left, int right) {
+    const auto count = batch.spans.size();
+    if (count == 0) {
+        return;
+    }
+    if ((depth_mode_ == RasterDepthMode::camera && batch.depths.size() != count) ||
+        (!batch.lights.empty() && batch.lights.size() != count)) {
+        throw std::runtime_error("Misaligned terrain commands");
+    }
+    if (pending_.count && (pending_.background || !(spans_[pending_.first].flags & raster_depth_test))) {
+        finish();
+    }
+    // Only background reads need tight copy bounds. These columns are disjoint.
+    include({left, 0, right - left, size_.height});
+    spans_.insert(spans_.end(), batch.spans.begin(), batch.spans.end());
+    if (depth_mode_ == RasterDepthMode::camera) {
+        depths_.insert(depths_.end(), batch.depths.begin(), batch.depths.end());
+    }
+    if (light_mode_ == RasterLightMode::warm) {
+        if (batch.lights.empty()) {
+            lights_.resize(lights_.size() + count);
+        } else {
+            lights_.insert(lights_.end(), batch.lights.begin(), batch.lights.end());
+        }
+    }
+    pending_.count += count;
 }
 
 void RasterScene::solid(RasterRect bounds, std::uint8_t colour) {

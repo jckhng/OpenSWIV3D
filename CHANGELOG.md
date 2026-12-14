@@ -1,3 +1,54 @@
+# OpenSWIV3D 0.1.0-alpha.9
+
+Windows x64 testing prerelease. Original presentation remains the default.
+
+- Open the Assault disc folder or GAMEDATA directly. Check required data,
+  optional briefing captions and CD music tracks with --inspect.
+- Inspect installed campaigns and isolate unfamiliar data sets by content ID.
+- Add experimental support for the 25-mission SWIV 3D Assault campaign,
+  its CD music, movie sequence, Land Speeder and Skimmer.
+- Save recent gameplay, watch a silent replay or verify and export a frame
+  from the command line.
+- Enhanced Plus adds mipmapped terrain, haze and staggered scenery detail
+  changes. Smooth presentation compensates for late frame starts.
+- Alt+N and controller Select/Back open shared settings in both hosts.
+  XInput now shares mapping, deadzones, inversion and pilot entry with SDL2.
+- Enhanced and Enhanced Plus provide two widescreen presets. Higher resolutions
+  keep terrain textures aligned during camera motion.
+- Keep targeting and objective rings aligned in widescreen and clip pickup
+  lines at the edges of enhanced views.
+- New settings and the Balanced mix use 10% CD music and 100% effects.
+  Saved levels are preserved. The Original mix restores full volume for both.
+- Twin stick enables analog movement and strafing on the left stick, turning
+  on the right, RT for primary fire, LT for special and LB/RB for weapon cycling.
+- Ground controls add left-stick steering and braking under throttle for the
+  buggy and ski. Drive + aim lets the right stick direct primary fire.
+- The paused tactical map shows current objectives, pickup locations and
+  vehicle exchanges. Zoom and toggle station visibility with the D-pad.
+- Smooth interpolation, object rendering and the HUD reuse the game's fixed
+  slot numbering to avoid per-entity allocations. Smooth playback rechecks
+  presentation deadlines after simulation work.
+- Textured terrain at higher resolutions keeps the same grid during turns and
+  samples every terrain row across the draw distance. Banked turns now keep
+  visible terrain below a ridge covered. Enhanced terrain and models use
+  per-pixel depth testing for intersecting foliage, buildings and pads.
+- Smooth OpenGL presentation reuses command buffers and requests adaptive
+  VSync where supported. Briefings skip elapsed scanlines from earlier play.
+- Play.cmd and Play.sh remember the game and optional CD location locally.
+- The mission pause screen adds restart and three suspend slots with previews.
+  Slot one reads the previous save format. Back up saves before testing.
+- High combat effects add rotor wash, follow-up explosions, persistent
+  wreckage, impact audio and SDL2 controller vibration. Suspend format 4
+  retains destruction sites and reads previous versions.
+- Fix a vehicle exchange lock at the western First Contact station and
+  overlapping shadow edges at enhanced resolutions.
+- The Windows SDL2 ZIP includes OpenGL and software launchers. A separate
+  Windows ZIP uses the Win32 software host. Both packages link the C/C++
+  runtime statically, including the movie decoder.
+
+Physical controller and H700 testing, clean installation, broader audio
+and timing checks and earned normal-inventory progression remain open.
+
 # OpenSWIV3D 0.1.0-alpha.8
 
 Windows x64 testing prerelease. Supply your own original SWIV 3D files.

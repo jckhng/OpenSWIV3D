@@ -12,19 +12,8 @@ namespace {
 constexpr std::uint64_t probe_interval_ms = 1000;
 constexpr unsigned controller_count = 4;
 
-int stick(int value, int dead_zone) {
-    if (value >= -dead_zone && value <= dead_zone) { return 0; }
-    const int extent = value < 0 ? 32768 : 32767;
-    const int magnitude = value < 0 ? -value : value;
-    const int normalized = (magnitude - dead_zone) * 128 / (extent - dead_zone);
-    return value < 0 ? -normalized : normalized;
 }
-}
-
-DeviceInput DeviceInputHost::poll(InputFocus focus, PointerMode pointer_mode) {
-    const bool focused = focus == InputFocus::foreground;
-    const bool mouse_control = pointer_mode == PointerMode::relative;
-    DeviceInput result;
+PadSample DeviceInputHost::sample_controller() {
     XINPUT_STATE state{};
     if (controller_ >= 0 && XInputGetState(controller_,&state) != ERROR_SUCCESS) {
         controller_ = -1;
@@ -37,16 +26,54 @@ DeviceInput DeviceInputHost::poll(InputFocus focus, PointerMode pointer_mode) {
         }
         next_probe_ = now + probe_interval_ms;
     }
-    result.joystick_connected = controller_ >= 0;
+    sampled_ = true;
+    pad_ = {};
+    if (controller_ < 0) {
+        return pad_;
+    }
+    const auto& pad = state.Gamepad;
+    axes_ = {pad.sThumbLX, pad.sThumbLY, pad.sThumbRX};
+    pad_.connected = true;
+    pad_.back = (pad.wButtons & XINPUT_GAMEPAD_BACK) != 0;
+    const auto set = [&](PadControl key, bool down) { pad_.held[static_cast<std::size_t>(key)] = down; };
+    set(PadControl::a, (pad.wButtons & XINPUT_GAMEPAD_A) != 0);
+    set(PadControl::b, (pad.wButtons & XINPUT_GAMEPAD_B) != 0);
+    set(PadControl::x, (pad.wButtons & XINPUT_GAMEPAD_X) != 0);
+    set(PadControl::y, (pad.wButtons & XINPUT_GAMEPAD_Y) != 0);
+    set(PadControl::l1, (pad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0);
+    set(PadControl::r1, (pad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0);
+    set(PadControl::start, (pad.wButtons & XINPUT_GAMEPAD_START) != 0);
+    set(PadControl::l3, (pad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) != 0);
+    set(PadControl::r3, (pad.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0);
+    set(PadControl::left, (pad.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) != 0);
+    set(PadControl::right, (pad.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0);
+    set(PadControl::up, (pad.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0);
+    set(PadControl::down, (pad.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) != 0);
+    set(PadControl::l2, pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
+    set(PadControl::r2, pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
+    return pad_;
+}
+
+DeviceInput DeviceInputHost::poll(InputFocus focus, PointerMode pointer_mode, const ControllerOptions& options) {
+    const bool focused = focus == InputFocus::foreground;
+    const bool mouse_control = pointer_mode == PointerMode::relative;
+    if (!sampled_) {
+        sample_controller();
+    }
+    sampled_ = false;
+    DeviceInput result;
+    result.joystick_connected = pad_.connected;
     if (focused && result.joystick_connected) {
-        const auto& pad = state.Gamepad;
-        result.joystick = {stick(pad.sThumbLX,XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE),
-                           stick(pad.sThumbLY,XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE),
-                           stick(pad.sThumbRX,XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE)};
-        result.joystick_buttons = {{(pad.wButtons & XINPUT_GAMEPAD_A) != 0 || pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD,
-                                    (pad.wButtons & XINPUT_GAMEPAD_B) != 0 || pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD,
-                                    (pad.wButtons & XINPUT_GAMEPAD_X) != 0,
-                                    (pad.wButtons & XINPUT_GAMEPAD_Y) != 0}};
+        // XInput's positive Y points up. The shared adapter expects SDL's opposite orientation.
+        auto settings = options;
+        settings.invert_y = !settings.invert_y;
+        result.stick_layout = options.layout;
+        result.ground = options.ground;
+        result.joystick = controller_axes(axes_, settings);
+        result.joystick_buttons = {{pad_control_held(PadControl::a_r2, pad_.held),
+                                    pad_control_held(PadControl::b_l2, pad_.held),
+                                    pad_control_held(PadControl::x, pad_.held),
+                                    pad_control_held(PadControl::y, pad_.held)}};
     }
     POINT point{};
     if (focused && mouse_control && GetCursorPos(&point)) {

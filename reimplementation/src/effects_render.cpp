@@ -100,8 +100,21 @@ EffectsDrawStats draw_combat_effects(MissionFrame& frame, const CombatEffects& e
         std::size_t area;
     };
     std::vector<Draw> candidates;
-    candidates.reserve(effects.particles().size());
-    for (const auto& p : effects.particles()) {
+    const auto count = effects.particles().size();
+    std::vector<VisualParticle> destruction;
+    if (high) {
+        effects.append_destruction(destruction);
+    }
+    const auto wash_start = count + destruction.size();
+    const auto total = wash_start + (high ? view.wash.size() : 0);
+    const auto charred = destruction.empty() ? debris : nearest(frame.palette, {13, 11, 10});
+    candidates.reserve(total);
+    for (std::size_t i = 0; i < total; ++i) {
+        const auto* wash = i < wash_start ? nullptr : &view.wash[i - wash_start];
+        if (wash && wash->opacity == 0) {
+            continue;
+        }
+        const auto& p = wash ? wash->particle : i < count ? effects.particles()[i] : destruction[i - count];
         ++stats.considered;
         std::array<int, 3> relative{};
         for (unsigned axis = 0; axis < 3; ++axis) {
@@ -167,6 +180,9 @@ EffectsDrawStats draw_combat_effects(MissionFrame& frame, const CombatEffects& e
         } else {
             span.operation = RasterOp::particle_solid;
             span.source = p.kind == ParticleKind::spark ? (age < lifetime / 2 ? hot : ember) : debris;
+            if (i >= count && p.kind == ParticleKind::debris && (p.spin == 0 || p.radius % 2 == 0)) {
+                span.source = charred;
+            }
             span.auxiliary = p.kind == ParticleKind::dust ? 2 : p.kind == ParticleKind::debris ? 1 : 0;
             // Rotation uses the otherwise unused texture/shading increments.
             const int angle =
@@ -178,13 +194,13 @@ EffectsDrawStats draw_combat_effects(MissionFrame& frame, const CombatEffects& e
                 p.kind == ParticleKind::spark ? 240 : 128 + std::abs(combat_math::cosine(angle * 2)) / 2;
             span.source |= (p.kind == ParticleKind::spark ? 40 : 96) << 8;
             if (p.kind == ParticleKind::dust) {
-                span.shade = span.shade * 5 / 8;
-                span.table = -assets.effects_dust - 1;
+                span.shade = wash ? wash->opacity : span.shade * 5 / 8;
+                span.table = -(wash ? wash->table : assets.effects_dust) - 1;
             }
         }
-        if (view.fog == DistanceFog::on) {
+        if (view.fog != DistanceFog::off) {
             const int visibility =
-                depth_scale - fog_intensity(depth, {view.far_depth / 2, view.far_depth * 9 / 10});
+                depth_scale - fog_intensity(depth, fog_range(view.far_depth, view.fog));
             span.shade = span.shade * visibility / depth_scale;
         }
         if (p.kind == ParticleKind::fire || p.kind == ParticleKind::spark) {

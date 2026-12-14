@@ -3,15 +3,18 @@
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import shutil
 import zipfile
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 TITLE = "OpenSWIV3D"
-VERSION = "0.1.0-alpha.8"
+VERSION = "0.1.0-alpha.9"
 DOCS = ("README.md", "BUILDING.md", "NOTICE.md", "TESTING.md", "LICENSE", "Play.cmd", "CHANGELOG.md")
 PLAYER_FILES = ("swiv3d_player.exe", "swiv3d_smacker.dll")
+BUILD_PATH = re.compile(rb"[A-Z]:[\\/][ -~]+\.(?:pdb|cpp|c|hpp|h)\x00", re.IGNORECASE)
+VC_RUNTIME = re.compile(rb"(?:vcruntime|msvcp|concrt|vcomp)\d+\w*\.dll\x00", re.IGNORECASE)
 HANDHELD_FILES = ("swiv3d_player", "libswiv3d_smacker.so")
 HANDHELD_PORT = ("Play.sh", "Test.sh", "h700.ini", "HANDHELD.md")
 REIMPLEMENTATION = Path("reimplementation")
@@ -56,15 +59,38 @@ def archive(folder, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("source", "windows", "h700"))
+    parser.add_argument("kind", choices=("source", "windows", "windows-sdl", "h700"))
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--build-dir", type=Path, help="Directory containing the Release player and decoder library")
+    parser.add_argument("--sdl-license", type=Path, help="License from the matching SDL2 distribution")
     args = parser.parse_args()
     if (args.kind != "source") != bool(args.build_dir):
         parser.error("--build-dir is required for binary packaging only")
 
+    sdl = args.kind == "windows-sdl"
+    if sdl != bool(args.sdl_license):
+        parser.error("--sdl-license is required for windows-sdl only")
+    if args.kind in ("windows", "windows-sdl"):
+        player = (args.build_dir / "swiv3d_player.exe").read_bytes().lower()
+        if (b"sdl2.dll" in player) != sdl:
+            parser.error("Select windows for Win32 or windows-sdl for the shared SDL2 player")
+    if sdl:
+        if not (args.build_dir / "SDL2.dll").is_file():
+            parser.error("Place the matching SDL2.dll beside the player")
+        if not args.sdl_license.is_file() or b"Sam Lantinga" not in args.sdl_license.read_bytes():
+            parser.error("Supply the SDL2 license file from the same build")
+
+    if args.kind in ("windows", "windows-sdl"):
+        binaries = PLAYER_FILES + (("SDL2.dll",) if sdl else ())
+        for binary in binaries:
+            contents = (args.build_dir / binary).read_bytes()
+            if VC_RUNTIME.search(contents):
+                parser.error(f"{binary} requires the Visual C++ redistributable. Use a static runtime for release.")
+            if BUILD_PATH.search(contents):
+                parser.error(f"{binary} contains an absolute source or symbol path. Use a clean release build.")
+
     name = f"{TITLE}-{VERSION}-{args.kind}"
-    if args.kind == "windows":
+    if args.kind in ("windows", "windows-sdl"):
         name += "-x64"
     elif args.kind == "h700":
         name += "-test"
@@ -97,6 +123,16 @@ def main():
             copy_files(args.build_dir, output, HANDHELD_FILES)
         else:
             copy_files(args.build_dir, output, PLAYER_FILES)
+            if sdl:
+                copy_files(args.build_dir, output, ("SDL2.dll",))
+                shutil.copyfile(args.sdl_license, output / "SDL2-LICENSE.txt")
+                template = (output / "Play.cmd").read_bytes()
+                marker = b'set "renderer="'
+                if template.count(marker) != 1:
+                    raise ValueError("Missing Windows launcher renderer setting")
+                for launcher, flag in (("Play.cmd", "opengl"), ("Play-Software.cmd", "software")):
+                    setting = f'set "renderer=--{flag}"'.encode("ascii")
+                    (output / launcher).write_bytes(template.replace(marker, setting))
         (output / DECODER / "CMakeLists.txt").write_text(DECODER_CMAKE, encoding="ascii")
     archive(output, bundle)
 

@@ -20,13 +20,16 @@ player construction within the retained mission state.
 
 `src/native_options.cpp` owns native preference parsing and atomic replacement.
 The window adapter exposes native menu choices and host-clock reset events.
+The launchers request local installation path storage separately from graphics
+options. The player reads these paths as data and never executes their contents.
 The three display paths share aspect fitting in `src/native_options.hpp`.
 `src/atomic_file.cpp` handles temporary writes and replacement for native
 settings and suspend files. `src/suspend.cpp` restores game state and preserves
 the active host asset pack when resuming through the menu.
-`src/native_menu.cpp` owns the SDL2 native-options model, presets and a
-self-contained indexed screen using original font resources. The SDL adapter
-routes Select/Back and Alt+N to this screen. The player suspends game clocks,
+`src/native_menu.cpp` owns the shared pause, options and slot screens.
+Both hosts route Select/Back and Alt+N to these screens. The controller adapter
+in pad_input.cpp maps device buttons to gameplay bindings and menu input.
+Save previews render an isolated restored mission without modifying the active one. The player suspends game clocks,
 pauses queued audio and filters held device buttons through release on return.
 `src/output_levels.hpp` supplies output-only gain values to the audio boundary.
 Compatibility channel progression and IRQ work are evaluated before those gains.

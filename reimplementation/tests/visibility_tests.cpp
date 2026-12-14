@@ -1,5 +1,6 @@
 #include "../src/visibility.hpp"
 #include "../src/terrain_sampling.hpp"
+#include "../src/shadow.hpp"
 #include "../src/mission_render.hpp"
 #include "../src/input_script.hpp"
 #include "../src/state_types.hpp"
@@ -24,7 +25,34 @@ std::vector<std::uint8_t> state_bytes(MissionState state) {
     archive(state);
     return bytes;
 }
+void shadow_edges() {
+    const ShadowVertex a{0, 0, 0, 0}, b{12, 0, 12, 0}, c{12, 12, 12, 12}, d{0, 12, 0, 12};
+    const RasterRect clip{2, 1, 8, 10};
+    for (int diagonal : {0, 1}) {
+        std::array<int, 144> coverage{};
+        const auto draw = [&](const RasterSpan& span) {
+            for (int i = 0; i < span.height; ++i) {
+                const int x = span.x, y = span.y + i;
+                require(x >= 2 && x < 10 && y >= 1 && y < 11, "Shadow exceeded clip bounds");
+                require(span.u + i * span.du == x * 256 + 128 && span.v + i * span.dv == y * 256 + 128,
+                        "Shadow samples moved across a shared edge");
+                ++coverage.at(y * 12 + x);
+            }
+        };
+        if (diagonal == 0) {
+            shadow_columns({a, b, c}, clip, draw);
+            shadow_columns({a, c, d}, clip, draw);
+        } else {
+            shadow_columns({a, b, d}, clip, draw);
+            shadow_columns({b, c, d}, clip, draw);
+        }
+        shadow_columns({a, b, b}, clip, draw);
+        require(std::count(coverage.begin(), coverage.end(), 1) == clip.width * clip.height,
+                "Shadow left gaps or darkened its diagonal twice");
+    }
+}
 void units() {
+    shadow_edges();
     {
         const int near = terrain_reciprocal_scale / 256, far = terrain_reciprocal_scale / 1024;
         const int middle = (near + far) / 2;
@@ -46,6 +74,9 @@ void units() {
     }
     for (auto distance : {DrawDistance::original, DrawDistance::extended, DrawDistance::maximum}) {
         const auto range = fog_range(distance);
+        const auto haze = fog_range(draw_limits(distance).depth, DistanceFog::haze);
+        require(haze.start < range.start && haze.end < draw_limits(distance).depth,
+                "Haze failed to soften the transition to the far plane");
         require(range.start > 0 && range.end < draw_limits(distance).depth,
                 "Fog does not hide the far cutoff");
         for (int y = 0; y < 4; ++y) {
@@ -102,6 +133,39 @@ void units() {
                 scene.depths()[0].value == 100 * depth_scale && scene.depths()[1].value == 0 &&
                 scene.batches().size() == 2 && scene.batches()[1].background,
             "Depth sidecar lost span alignment or overlay ordering");
+    auto retained = std::make_shared<RasterScene>(FrameSize{8, 8}, assets, RasterDepthMode::camera);
+    retained->solid({1, 1, 2, 2}, 4);
+    retained->finish();
+    RasterScene separate({8, 8}, assets, RasterDepthMode::none, RasterLightMode::none, retained);
+    require(retained->spans().size() == 1 && retained->depths().size() == 1 && separate.spans().empty(),
+            "An outstanding frame lost its commands to a later render");
+    const auto storage = retained->spans().data();
+    RasterScene reused({8, 8}, assets, RasterDepthMode::none, RasterLightMode::none, std::move(retained));
+    reused.lookup({1, 1, 2, 2}, 3, 0);
+    reused.lookup({4, 4, 2, 2}, 4, 0);
+    reused.finish();
+    require(reused.spans().data() == storage && reused.depths().empty() && reused.batches().size() == 1,
+            "Recycled raster storage retained stale depth or overlap data");
+    RasterScene bands({8, 8}, assets, RasterDepthMode::camera, RasterLightMode::warm);
+    bands.solid({0, 0, 8, 8}, 4);
+    TerrainBatch band;
+    RasterSpan terrain;
+    terrain.operation = RasterOp::terrain_perspective;
+    terrain.flags = raster_depth_test;
+    terrain.height = 8;
+    band.spans.push_back(terrain);
+    band.depths.push_back({100 * depth_scale, 0});
+    bands.append_terrain(band, 0, 4);
+    band.spans.front().x = 4;
+    band.lights.push_back({10, 2});
+    bands.append_terrain(band, 4, 8);
+    bands.lookup({0, 0, 8, 8}, 1, 0);
+    bands.finish();
+    require(bands.batches().size() == 3 && bands.batches()[1].count == 2 &&
+                !bands.batches()[1].background && bands.batches()[2].background &&
+                bands.depths().size() == 4 && bands.depths()[2].value == 100 * depth_scale &&
+                bands.lights().size() == 4 && bands.lights()[1].value == 0 && bands.lights()[2].value == 10,
+            "Terrain bands lost depth, lighting or background ordering");
     RasterScene original({8, 8}, assets);
     original.solid({0, 0, 1, 1}, 1);
     require(original.depths().empty(), "Default rendering allocated depth commands");
@@ -237,7 +301,10 @@ void resources(const std::filesystem::path& game, const std::filesystem::path& s
         for (auto distance : {DrawDistance::original, DrawDistance::extended, DrawDistance::maximum}) {
             RenderTiming preview;
             preview.pass = RenderPass::preview;
-            preview.fog = DistanceFog::on;
+            preview.fog = distance == DrawDistance::maximum ? DistanceFog::haze : DistanceFog::on;
+            preview.terrain_filter = distance == DrawDistance::original ? TerrainFilter::point
+                                   : distance == DrawDistance::extended ? TerrainFilter::bilinear
+                                                                         : TerrainFilter::mipmapped;
             preview.draw_distance = distance;
             preview.resolution = RenderResolution::r640x480;
             render_session(session, preview);
@@ -259,6 +326,16 @@ void resources(const std::filesystem::path& game, const std::filesystem::path& s
     const auto colour = render_session(session, original), with_depth = render_session(session, depth);
     require(colour.pixels == with_depth.pixels && !with_depth.depth.empty(),
             "Independent world depth changed indexed colours");
+    depth.resolution = RenderResolution::r640x480;
+    depth.draw_distance = DrawDistance::maximum;
+    const auto point = render_session(session, depth);
+    depth.terrain_filter = TerrainFilter::bilinear;
+    const auto linear = render_session(session, depth);
+    depth.terrain_filter = TerrainFilter::mipmapped;
+    const auto filtered = render_session(session, depth);
+    require(point.depth == linear.depth && linear.depth == filtered.depth &&
+                point.pixels != linear.pixels && linear.pixels != filtered.pixels,
+            "Filtering was inactive or moved terrain geometry");
     save_suspend(reference, output / "reference.os3");
     save_suspend(session, output / "previewed.os3");
     std::ifstream a(output / "reference.os3", std::ios::binary),
@@ -297,6 +374,143 @@ void plane(const std::filesystem::path& game, const std::filesystem::path& start
         const auto data = archive.load(entry.id);
         std::copy(data.begin(), data.end(), original.begin() + entry.offset);
     }
+    // Alternate peaks and valleys so a missing map row is visible in depth even with fog.
+    for (int z = 0; z < map_side; ++z) {
+        for (int x = 0; x < map_side; ++x) {
+            original[directory.at(100).offset + z * map_side + x] = ((x + z) & 1) * 8;
+        }
+    }
+    RenderTiming sweep;
+    sweep.resolution = RenderResolution::r1280x720;
+    sweep.depth = DepthOutput::world;
+    sweep.pass = RenderPass::preview;
+    const auto floor_height = [](int, int) { return 0; };
+    // A banked view projects adjacent cells into the same column out of row order.
+    std::size_t holes = 0, worst = 0;
+    auto coverage = sweep;
+    coverage.draw_distance = DrawDistance::maximum;
+    for (int yaw : {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 480}) {
+        const double angle = yaw * std::acos(-1.0) / 256;
+        Camera camera;
+        camera.position = {16395, 320, 16397};
+        camera.target = {16395 + static_cast<float>(550 * std::sin(angle)), 110,
+                         16397 + static_cast<float>(550 * std::cos(angle))};
+        for (float tilt : {-0.4f, 0.0f, 0.4f}) {
+            camera.tilt = tilt;
+            const auto frame = render_mission(state, request, original, directory, floor_height,
+                                              &session.globals, &camera, coverage);
+            std::size_t gaps = 0;
+            for (int x = 0; x < frame.size.width; ++x) {
+                bool ground = false;
+                for (int y = 0; y < frame.size.height; ++y) {
+                    const auto z = frame.depth[y * frame.size.width + x];
+                    if (ground && z == 0) {
+                        ++gaps;
+                    }
+                    ground = ground || z != 0;
+                }
+            }
+            holes += gaps;
+            if (gaps > worst) {
+                worst = gaps;
+                image(frame, output / "gaps.ppm");
+                std::cout << "Heading " << yaw << ", tilt " << tilt << ", gaps " << gaps << '\n';
+            }
+        }
+    }
+    std::cout << "Uncovered ground pixels " << holes << ", worst frame " << worst << '\n';
+    require(holes == 0, "Banking left vertical gaps below the terrain horizon");
+    int missing = 0, checked_peaks = 0;
+    for (int yaw : {0, 31, 32, 33, 64, 95, 97, 128, 192, 224, 256, 320, 384, 448}) {
+        const double angle = yaw * std::acos(-1.0) / 256;
+        Camera camera;
+        camera.position = {16384.0f + yaw % 41, 650, 16384.0f - yaw % 59};
+        camera.target = {camera.position[0] + static_cast<float>(1000 * std::sin(angle)), 180,
+                         camera.position[2] + static_cast<float>(1000 * std::cos(angle))};
+        const auto frame = render_mission(state, request, original, directory, floor_height,
+                                          &session.globals, &camera, sweep);
+        const auto& m = frame.view_transform;
+        for (int z = -32; z <= 32; ++z) {
+            for (int x = -32; x <= 32; ++x) {
+                if (((x + z) & 1) == 0) {
+                    continue;
+                }
+                const auto dot = [&](int row) {
+                    return (16384 + x * 64 - m[0]) * m[row] + (32 - m[1]) * m[row + 1] +
+                           (16384 + z * 64 - m[2]) * m[row + 2];
+                };
+                const double depth = dot(9) / 256.0 + 25;
+                if (depth < 800 || depth > 1750) {
+                    continue;
+                }
+                const int px = frame.size.width / 2 - 1 + static_cast<int>(std::round(dot(3) / depth));
+                const int py = frame.size.height / 2 - 1 - static_cast<int>(std::round(dot(6) / depth));
+                if (px < 5 || px >= frame.size.width - 5 || py < 5 || py >= frame.size.height - 5) {
+                    continue;
+                }
+                ++checked_peaks;
+                int nearest = 65535;
+                for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int actual = frame.depth[(py + dy) * frame.size.width + px + dx];
+                        nearest = std::min(nearest, std::abs(actual - static_cast<int>(depth)));
+                    }
+                }
+                if (nearest > 12) {
+                    ++missing;
+                }
+            }
+        }
+    }
+    std::cout << "Turning terrain sweep missed " << missing << " of " << checked_peaks << " peaks\n";
+    require(checked_peaks > 1000 && missing == 0, "Terrain peaks disappeared as the camera turned");
+    // Sweep through the old heading-sector boundaries with the camera held in place.
+    int worst_jump = 0, worst_unmatched = 0;
+    for (int sector : {32, 96}) {
+        MissionFrame previous;
+        for (int step = -4; step <= 4; ++step) {
+            const double angle = (sector + step / 8.0) * std::acos(-1.0) / 256;
+            Camera camera;
+            camera.position = {16384, 650, 16384};
+            camera.target = {16384 + static_cast<float>(1000 * std::sin(angle)), 180,
+                             16384 + static_cast<float>(1000 * std::cos(angle))};
+            auto frame = render_mission(state, request, original, directory, floor_height,
+                                        &session.globals, &camera, sweep);
+            if (!previous.depth.empty()) {
+                int jumps = 0, unmatched = 0;
+                for (std::size_t i = 0; i < frame.depth.size(); ++i) {
+                    const int before = previous.depth[i], after = frame.depth[i];
+                    if (before > 850 && before < 1500 && std::abs(before - after) > 32) {
+                        ++jumps;
+                        // The view moves a few pixels. A displaced silhouette is still present nearby.
+                        const int x = static_cast<int>(i % frame.size.width);
+                        const int y = static_cast<int>(i / frame.size.width);
+                        if (x < 5 || x >= frame.size.width - 5 || y < 5 || y >= frame.size.height - 5) {
+                            continue;
+                        }
+                        bool matched = false;
+                        for (int dy = -4; dy <= 4 && !matched; ++dy) {
+                            for (int dx = -4; dx <= 4; ++dx) {
+                                if (std::abs(before - frame.depth[(y + dy) * frame.size.width + x + dx]) <= 32) {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!matched) {
+                            ++unmatched;
+                        }
+                    }
+                }
+                worst_jump = std::max(worst_jump, jumps);
+                worst_unmatched = std::max(worst_unmatched, unmatched);
+            }
+            previous = std::move(frame);
+        }
+    }
+    std::cout << "Largest abrupt depth change during a small turn: " << worst_jump << " pixels\n";
+    std::cout << "Unmatched depth samples: " << worst_unmatched << '\n';
+    require(worst_unmatched == 0 && worst_jump < 1280 * 720 / 100, "Terrain reshaped across a heading boundary");
     std::fill_n(original.begin() + directory.at(100).offset, map_side * map_side, 0);
     std::fill_n(original.begin() + directory.at(102).offset, map_side * map_side, 128);
     const auto bank = directory.at(12000).offset;
@@ -308,12 +522,15 @@ void plane(const std::filesystem::path& game, const std::filesystem::path& start
     std::ofstream report(output / "plane.csv");
     report << "width,height,axis,camera_delta,checked,mean_texel_error,max_texel_error\n";
     for (auto resolution :
-         {RenderResolution::original, RenderResolution::r640x480, RenderResolution::r1280x960}) {
-        for (unsigned axis = 0; axis < 2; ++axis) {
+         {RenderResolution::original, RenderResolution::r640x480, RenderResolution::r1280x960,
+          RenderResolution::r1280x720}) {
+        const bool moving = resolution == RenderResolution::r1280x720;
+        for (unsigned axis = 0; axis < (moving ? 3u : 2u); ++axis) {
             auto bytes = original;
             for (std::size_t i = 0x8100; i < directory.at(12000).size; ++i) {
                 const auto address = i - 0x8100;
-                bytes[bank + i] = static_cast<std::uint8_t>(axis == 0 ? address & 63 : (address >> 6) & 63);
+                const auto coordinate = axis == 0 ? address & 63 : (address >> 6) & 63;
+                bytes[bank + i] = static_cast<std::uint8_t>(axis == 2 ? address >> 12 : coordinate);
             }
             for (unsigned step = 0; step < 5; ++step) {
                 Camera camera;
@@ -323,6 +540,11 @@ void plane(const std::filesystem::path& game, const std::filesystem::path& start
                 const auto height = [](int, int) { return 0; };
                 render_mission(state, request, bytes, directory, height, &session.globals, &camera, timing);
                 camera.position[1] += step * 0.25f;
+                if (moving) {
+                    camera.position[0] += step * 67.0f;
+                    camera.position[2] -= step * 29.0f;
+                    camera.tilt = step * 0.04f;
+                }
                 timing.pass = RenderPass::preview;
                 const auto frame = render_mission(state, request, bytes, directory, height, &session.globals,
                                                   &camera, timing);
@@ -357,7 +579,8 @@ void plane(const std::filesystem::path& game, const std::filesystem::path& start
                         }
                         const double world = axis == 0 ? m[0] + (c * bz - az * d) / determinant
                                                        : m[2] + (ax * d - c * bx) / determinant;
-                        const int expected = static_cast<int>(std::floor(world / 2)) & 63;
+                        // Material 128 must stay in bank 16 throughout the strip.
+                        const int expected = axis == 2 ? 16 : static_cast<int>(std::floor(world / 2)) & 63;
                         const int delta = std::abs(expected - frame.pixels[offset]);
                         const unsigned wrapped = static_cast<unsigned>(std::min(delta, 64 - delta));
                         error += wrapped;
@@ -369,12 +592,15 @@ void plane(const std::filesystem::path& game, const std::filesystem::path& start
                 report << frame.size.width << ',' << frame.size.height << ',' << axis << ',' << step * 0.25
                        << ',' << checked << ',' << error / checked << ',' << maximum << '\n';
                 report.flush();
-                if (resolution != RenderResolution::original) {
-                    require(error / checked <= 2 && maximum <= 8,
+                if (axis == 2) {
+                    require(maximum == 0, "Moving over a uniform terrain plane changed material banks");
+                } else if (resolution != RenderResolution::original) {
+                    require(error / checked <= 0.05 && maximum <= 1,
                             "High-resolution ground texture swims away from its world-space plane");
                 }
                 if (step == 0) {
-                    image(frame, output / ("plane-" + std::to_string(frame.size.width) + "-" +
+                    image(frame, output / ("plane-" + std::to_string(frame.size.width) + "x" +
+                                           std::to_string(frame.size.height) + "-" +
                                            std::to_string(axis) + ".ppm"));
                 }
             }

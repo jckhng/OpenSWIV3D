@@ -2,9 +2,7 @@
 
 #include "swiv3d/controller.hpp"
 #include <memory>
-#ifdef SWIV3D_SDL_HOST
 #include "controller_options.hpp"
-#endif
 
 namespace swiv3d::host {
 
@@ -16,18 +14,20 @@ public:
 #ifdef SWIV3D_SDL_HOST
     DeviceInputHost();
     ~DeviceInputHost();
-#endif
-#ifdef SWIV3D_SDL_HOST
-    DeviceInput poll(InputFocus focus, PointerMode pointer, const ControllerOptions& options = {});
+    void impact(int strength);
 #else
-    DeviceInput poll(InputFocus focus, PointerMode pointer);
+    PadSample sample_controller();
 #endif
+    DeviceInput poll(InputFocus focus, PointerMode pointer, const ControllerOptions& options = {});
 
 private:
 #ifdef SWIV3D_SDL_HOST
     class Impl;
     std::unique_ptr<Impl> impl_;
 #else
+    PadSample pad_{};
+    std::array<int, 3> axes_{};
+    bool sampled_ = false;
     int controller_ = -1;
     std::uint64_t next_probe_ = 0;
     bool mouse_control_ = false;

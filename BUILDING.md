@@ -6,8 +6,8 @@ CTest use synthetic fixtures and need no game files.
 ## Windows x64
 
 Use CMake 3.21 or later with Visual Studio 2022 C++ Build Tools and the Windows
-SDK. Python 3.9 or later is required for the ZIP packager. The alpha uses the
-statically linked Microsoft C/C++ runtime.
+SDK. Python 3.9 or later is required for the ZIP packager. These Win32
+instructions use the statically linked Microsoft C/C++ runtime.
 
 ```powershell
 cmake -S reimplementation -B build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
@@ -79,9 +79,11 @@ qualification for the handheld performance target.
 
 ## High-resolution terrain sampling
 
-Higher resolutions interpolate reciprocal depth and world texture-coordinate
-products through the terrain strips. UV and material coordinates use separate
-values. TerrainSample reconstructs texels with signed floor division and camera
+Higher resolutions use a fixed triangle mesh for textured terrain. All map
+rows are sampled. The renderer traverses cells outwards from the eye and
+clips projected triangles against the far plane. Each column tracks uncovered
+intervals below its crest so that later cells can fill gaps during banked turns.
+UV and material coordinates use separate values. TerrainSample reconstructs texels with signed floor division and camera
 depth from 24-bit reciprocal values. Coordinates are anchored to the camera's
 128-unit world block, preserving the terrain's 128-unit texture period.
 
@@ -92,7 +94,9 @@ sampling on CPU and GLES. Its world depth also uses reciprocal interpolation.
 
 swiv3d_visibility_tests --plane GAME STARTUP OUTPUT compares encoded U/V
 textures against world-space ray/plane intersections at quarter-unit camera
-steps. It covers original, 640x480 and 1280x960 output. Focused GPU controls
+steps. It covers original, 640x480 and 1280x960 output, plus lateral movement,
+tilt and constant material selection at 1280x720. A ridged heightfield tests
+peak visibility and depth continuity through heading changes. Focused GPU controls
 exercise legacy packed carry and independent high-resolution material sampling.
 Resource comparisons cover terrain, lighting, fog, scenery and overlays.
 
@@ -195,9 +199,9 @@ times require physical device measurements.
 
 ## Mission suspend files
 
-The Windows Native menu and SDL2 Native Options menu provide a Session page
-with Suspend and quit and Resume mission. The slot is suspend.os3 beside the
-native settings file. --native-settings FILE selects an isolated slot directory
+The shared menu offers three suspend slots. Open Save slots during a mission
+or Session in the frontend. Slot one uses suspend.os3 and slots two and three
+use suspend-2.os3 and suspend-3.os3 beside the native settings file. --native-settings FILE selects an isolated slot directory
 as well as the preferences file.
 
 The player also accepts an explicit snapshot at startup.
@@ -239,9 +243,38 @@ station changeover. Resource fixtures belong in a private work directory.
 
 ## SDL2/OpenGL host
 
-Install SDL2 development headers and pkg-config. The Linux GPU backend requests
+Install SDL2 development headers with an SDL2 CMake package or pkg-config. The Linux GPU backend requests
 native OpenGL ES 3.0 through SDL2/EGL. An SDL2 Windows build requests desktop
 OpenGL 3.3. The default Windows build continues to use its Win32 host.
+
+For a Windows SDL2 development build, point SDL2_DIR at the directory containing
+SDL2Config.cmake. With a shared SDL2 build, place the matching SDL2.dll beside
+the player and decoder. Run these commands from the repository root.
+
+    cmake -S reimplementation -B build-sdl -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DSWIV3D_SDL_HOST=ON -DSDL2_DIR="PATH/TO/SDL2/CMAKE"
+    cmake --build build-sdl --config Release --parallel
+    ctest --test-dir build-sdl -C Release --output-on-failure
+    .\build-sdl\Release\swiv3d_desktop_gl_tests.exe
+    .\build-sdl\Release\swiv3d_player.exe "GAME" --frontend --profile "USER/SWIV.CFG" --opengl
+
+The desktop test requires an OpenGL display and uses a hidden window. Add
+--resources GAME STARTUP to exercise real levels. The --opengl player flag
+applies for one launch and preserves the renderer stored in settings.ini.
+The --software flag forces CPU rendering for one launch. To package the
+shared SDL2 build with both launchers, place the matching SDL2.dll in the
+Release directory and supply its upstream license text. Windows packaging
+rejects embedded absolute source and PDB paths. If a local SDL2 build fails
+this check, use a matching upstream runtime or rebuild with relative source
+paths and no linker debug information.
+
+    python tools/package_alpha.py windows-sdl --build-dir build-sdl/Release --sdl-license PATH/TO/SDL2/LICENSE.txt --out-dir dist
+
+The SDL2 ZIP includes the library and its license. Keep the C/C++ runtime
+static for both Windows packages, including the decoder. Packaging checks for
+common Visual C++ redistributable DLL names. Check each binary with
+`dumpbin /dependents` and test the ZIP on a fresh Windows system.
+
+Use the following commands for a Linux SDL2 host.
 
 ```sh
 cmake -S reimplementation -B build-sdl -DCMAKE_BUILD_TYPE=Release -DSWIV3D_SDL_HOST=ON
@@ -321,12 +354,16 @@ deadzones and left X, left Y and right X inversion. Left/right cycles each
 binding and None clears it. Reset controls restores the defaults. Select/Back
 opens native options. Frontend controls use the standard navigation bindings.
 Gameplay actions follow the pilot's keyboard mapping. Assign each gameplay button to the
-desired actions, clearing conflicts when changing its role. Choose Keyboard in
-the original setup for D-pad flight, or Joystick for analog flight with the
-pilot's original axis assignments. Deadzones use SDL's raw axis range, from 0
+desired actions, clearing conflicts when changing its role. Twin stick maps
+left X to strafe, left Y to travel and right X to turn. Centered axes allow
+digital input. Pilot uses the original controller type and assignments.
+These settings leave the pilot record unchanged. Deadzones use SDL's raw axis range, from 0
 through 30000. Inversion applies to analog axes. Native settings version 1 loads
 the default controller options. Version 2 loads the stored controller mappings.
-Both load default accessibility settings. Versions 1 through 3 load distance fog as Off. Normal exit saves version 7.
+Both load default accessibility settings. Versions 1 through 3 load distance fog as Off. Version 8
+adds pad_layout=twin or pilot. Version 9 migrates the previous Twin stick
+defaults to separate triggers and shoulder weapon cycling. Custom assignments
+are preserved.
 
 Native Options > Accessibility adjusts HUD and text sizes in 25% steps from
 100% to 150%, and camera motion and flashes from 0% to 100%. The default Windows
@@ -343,8 +380,9 @@ input. Original weapon firing phases still determine when a held fire input
 produces a projectile.
 
 The D-pad navigates menus and controls the vehicle with Keyboard selected.
-A confirms or fires, B cancels or uses the special weapon, X/Y cycle weapons,
-the shoulder buttons strafe, and Start opens mission abort. In name entry, A/right appends a letter,
+A confirms or fires, B cancels or uses the special weapon, and Start opens
+mission abort. RT fires and LT uses the special. Twin stick uses LB/RB to cycle
+weapons and X/Y to strafe. Pilot swaps those pairs. In name entry, A/right appends a letter,
 up/down cycles the current letter or digit, X/left deletes, and Start confirms.
 An SDL game-controller mapping file named `gamecontrollerdb.txt` beside the
 player is optional. Raw joystick axes, the first hat and buttons 0-3 provide

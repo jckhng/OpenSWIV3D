@@ -1,5 +1,6 @@
 #include "../src/window.hpp"
 #include "../src/audio_output.hpp"
+#include "../src/device_audio.hpp"
 #include "../src/device_input.hpp"
 #include <SDL.h>
 #include <iostream>
@@ -60,7 +61,16 @@ void run() {
     require(window.keys()[0x39] && window.keys()[0xc8], "D-pad-only gameplay controls failed");
     button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, true);
     window.poll();
-    require(window.keys()[0x33], "Controller strafe failed");
+    require(window.keys()[0xc9] && !window.keys()[0x33], "LB failed to select the previous weapon");
+    window.dispatched();
+    button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, false);
+    button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, true);
+    window.poll();
+    require(window.keys()[0xd1] && !window.keys()[0x34] && !window.keys()[0xc9],
+            "RB failed to select the next weapon");
+    window.dispatched();
+    button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, false);
+    window.poll();
     SDL_Event axis{};
     axis.type = SDL_JOYAXISMOTION;
     axis.jaxis.which = -1;
@@ -157,6 +167,23 @@ void run() {
     window.dispatched();
     mapping.controller.bindings[6] = PadControl::a_r2;
     window.configure(mapping);
+    for (auto trigger : {SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT}) {
+        SDL_Event pull{};
+        pull.type = SDL_CONTROLLERAXISMOTION;
+        pull.caxis.axis = trigger;
+        pull.caxis.value = 32767;
+        SDL_PushEvent(&pull);
+        window.poll();
+        require(window.keys()[0x25] == (trigger == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) &&
+                    window.keys()[0x32] == (trigger == SDL_CONTROLLER_AXIS_TRIGGERLEFT),
+                "Trigger action ignored pilot remap");
+        window.dispatched();
+        pull.caxis.value = 0;
+        SDL_PushEvent(&pull);
+        window.poll();
+        require(!window.keys()[0x25] && !window.keys()[0x32], "Released trigger remained active");
+        window.dispatched();
+    }
     window.input_mode(InputMode::menu);
     key(SDL_SCANCODE_A, true);
     key(SDL_SCANCODE_A, false);
@@ -198,12 +225,63 @@ void run() {
     frame.palette[3] = 63;
     window.present(frame);
     DeviceInputHost devices;
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    if (SDL_NumJoysticks() == 0) {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+        Uint16 motor = 0;
+        SDL_VirtualJoystickDesc desc{};
+        desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+        desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
+        desc.naxes = SDL_CONTROLLER_AXIS_MAX;
+        desc.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+        desc.userdata = &motor;
+        desc.Rumble = [](void* target, Uint16 low, Uint16) {
+            *static_cast<Uint16*>(target) = low;
+            return 0;
+        };
+        const int index = SDL_JoystickAttachVirtualEx(&desc);
+#else
+        const int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+                                                    SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+#endif
+        require(index >= 0, "Could not attach virtual controller");
+        auto* pad = SDL_JoystickOpen(index);
+        require(pad && SDL_IsGameController(index), "Virtual gamepad did not map to SDL2");
+        SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_LEFTX, -32768);
+        SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_LEFTY, -32768);
+        SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX, 32767);
+        const auto sticks = devices.poll(InputFocus::foreground, PointerMode::free);
+        require(sticks.stick_layout == StickLayout::twin && sticks.ground == GroundControls::drive &&
+                    sticks.joystick == std::array<int, 3>{-128, 128, 128},
+                "SDL2 twin-stick axis order, range or orientation changed");
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+        devices.impact(10);
+        require(motor == 0, "Distant impact moved the controller");
+        devices.impact(100);
+        require(motor > 0 && motor < 12000, "Missing or excessive impact rumble");
+        devices.poll(InputFocus::background, PointerMode::free);
+        require(motor == 0, "Rumble persisted in the background");
+#endif
+        SDL_JoystickClose(pad);
+        SDL_JoystickDetachVirtual(index);
+        require(!devices.poll(InputFocus::foreground, PointerMode::free).joystick_connected,
+                "Detached controller still supplies movement");
+    }
+#endif
     const auto input = devices.poll(InputFocus::background, PointerMode::free);
     require(input.joystick == std::array<int, 3>{} && input.joystick_buttons == std::array<bool, 4>{},
             "Background device input was active");
     AudioOutput audio;
     audio.playback(AudioPlayback::paused);
-    audio.submit(std::vector<std::int16_t>(2400));
+    // A loading stall can leave more than 250 ms of audio due at once. The next
+    // submission must complete even when the device is not draining its queue.
+    constexpr auto stereo_rate = detail::device_audio_rate * 2;
+    audio.submit(std::vector<std::int16_t>(stereo_rate / 2));
+    audio.submit(std::vector<std::int16_t>(stereo_rate / mission_tick_rate));
+    audio.clear();
+    for (unsigned tick = 0; tick < mission_tick_rate; ++tick) {
+        audio.submit(std::vector<std::int16_t>(stereo_rate / mission_tick_rate));
+    }
     audio.playback(AudioPlayback::playing);
     event = {};
     event.type = SDL_QUIT;

@@ -6,10 +6,10 @@ namespace swiv3d::host {
 namespace {
 constexpr std::array<const char*, pad_control_count> tokens{"none", "a",     "b",    "x",     "y",    "l1",
                                                             "r1",   "start", "left", "right", "up",   "down",
-                                                            "l2",   "r2",    "l3",   "r3",    "a_r2", "b_l2"};
+                                                            "l2",   "r2",    "l3",   "r3",    "a_r2", "b_l2", "a_triggers"};
 constexpr std::array<const char*, pad_control_count> names{
     "None",    "A",    "B",      "X",  "Y",  "L1", "R1", "Start", "D-left",
-    "D-right", "D-up", "D-down", "LT", "RT", "L3", "R3", "A/RT",  "B/LT"};
+    "D-right", "D-up", "D-down", "LT", "RT", "L3", "R3", "A/RT",  "B/LT", "A/LT/RT"};
 int stick(int raw, int deadzone) {
     const int value = std::clamp(raw, minimum_stick, maximum_stick);
     if (value >= -deadzone && value <= deadzone) {
@@ -20,6 +20,23 @@ int stick(int raw, int deadzone) {
     const int result = (magnitude - deadzone) * normalized_axis_limit / (extent - deadzone);
     return value < 0 ? -result : result;
 }
+}
+
+void set_stick_layout(ControllerOptions& options, StickLayout layout) {
+    auto& left = options.bindings[pad_strafe_left];
+    auto& right = options.bindings[pad_strafe_right];
+    auto& previous = options.bindings[pad_previous_weapon];
+    auto& next = options.bindings[pad_next_weapon];
+    // Swap the two stock pairs together, leaving custom button assignments alone.
+    const bool pilot = left == PadControl::l1 && right == PadControl::r1 &&
+                       previous == PadControl::x && next == PadControl::y;
+    const bool twin = left == PadControl::x && right == PadControl::y &&
+                      previous == PadControl::l1 && next == PadControl::r1;
+    if ((layout == StickLayout::twin && pilot) || (layout == StickLayout::pilot && twin)) {
+        std::swap(left, previous);
+        std::swap(right, next);
+    }
+    options.layout = layout;
 }
 
 void validate_controller_options(const ControllerOptions& options) {
@@ -47,6 +64,9 @@ PadControl parse_pad_control(const std::string& token) {
 bool pad_control_held(PadControl control, const std::array<bool, pad_control_count>& physical) {
     if (control == PadControl::none) {
         return false;
+    }
+    if (control == PadControl::a_triggers) {
+        return physical[static_cast<std::size_t>(PadControl::l2)] || pad_control_held(PadControl::a_r2, physical);
     }
     if (control == PadControl::a_r2) {
         return physical[static_cast<std::size_t>(PadControl::a)] ||

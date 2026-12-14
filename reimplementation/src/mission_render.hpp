@@ -22,8 +22,10 @@ struct Camera {
     std::uint32_t water_clock = 0;
 };
 
+std::shared_ptr<const RasterAssets> filtered_assets(const RasterAssets& base,
+                                                    const std::array<std::uint8_t, palette_bytes>& palette);
 std::shared_ptr<const RasterAssets> make_raster_assets(const std::vector<std::uint8_t>& bytes,
-    const std::map<std::uint32_t,Resource>& directory, const Archive* globals);
+    const std::map<std::uint32_t,Resource>& directory, const Archive* globals, std::size_t sequence_offset = 0);
 
 MissionFrame
 render_mission(const MissionState& state, const FrontendState& request,
@@ -32,5 +34,5 @@ render_mission(const MissionState& state, const FrontendState& request,
                const Archive* globals = nullptr, Camera* camera = nullptr, RenderTiming timing = {},
                const std::function<std::int32_t(std::int32_t, std::int32_t)>& surface_height = {},
                std::shared_ptr<const RasterAssets> assets = {}, const CombatEffects* effects = nullptr,
-               const CombatLighting* lighting = nullptr);
+               const CombatLighting* lighting = nullptr, std::shared_ptr<RasterScene> previous = {});
 }

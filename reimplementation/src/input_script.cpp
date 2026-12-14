@@ -1,4 +1,6 @@
 #include "input_script.hpp"
+#include "edition.hpp"
+#include "flight.hpp"
 #include "profile_file.hpp"
 #include "atomic_file.hpp"
 #include "screen_grab.hpp"
@@ -12,6 +14,8 @@
 
 namespace swiv3d::detail {
 namespace {
+
+constexpr unsigned publisher_movie = 3;
 
 bool line(std::istream& input, std::string& value) {
     if (!std::getline(input, value)) {
@@ -32,7 +36,8 @@ std::uint32_t number(const std::string& text) {
     return static_cast<std::uint32_t>(value);
 }
 
-MissionSession make_session(const std::filesystem::path& game, const std::filesystem::path& profile, MoviePlayback movies) {
+MissionSession make_session(const std::filesystem::path& folder, const std::filesystem::path& profile, MoviePlayback movies) {
+    const auto game = game_data_directory(folder);
     const auto original = game / "SWIV.CFG";
     if (!profile.empty()) {
         validate_atomic_destination(profile, {original});
@@ -86,7 +91,7 @@ void load_mission(MissionSession& session) {
     while (session.frontend->state().phase == FrontendPhase::briefing) {
         if (session.movies == MoviePlayback::play) {
             const auto request = session.frontend->state();
-            session.cutscene = std::make_unique<Cutscene>(session.game / "ANIMS", request.movie, session.globals, request);
+            session.cutscene = std::make_unique<Cutscene>(animation_directory(session.game), request.movie, session.globals, request);
             if (session.audio) { session.audio->stop(); }
             if (session.audio) { session.audio->stop_music(); session.cutscene->attach_audio(*session.audio); }
             return;
@@ -96,7 +101,7 @@ void load_mission(MissionSession& session) {
     auto request = session.frontend->state();
     if (request.phase != FrontendPhase::mission_request) { return; }
     const auto craft = static_cast<CraftKind>(request.mission_profile[44]);
-    if (!session.mission && (craft == CraftKind::buggy || craft == CraftKind::ski)) { load_demo(session); }
+    if (!session.mission && ground_vehicle(craft)) { load_demo(session); }
     if (session.mission) { request.flight_attitude = session.mission->state().flight.attitude; }
     auto path = session.game / request.level_file;
     path.replace_extension(".SLV");
@@ -208,28 +213,45 @@ MissionSession start_mission(const std::filesystem::path& game, const std::files
 MissionSession start_frontend(const std::filesystem::path& game, const std::filesystem::path& profile) {
     auto session = make_session(game,profile,MoviePlayback::play);
     session.frontend_playback = FrontendPlayback::interactive;
-    session.opening_movie = 1;
-    session.cutscene = std::make_unique<Cutscene>(game / "ANIMS","INTRO1",session.globals,session.frontend->state());
+    const bool publisher = has_publisher_movie(session.globals);
+    session.opening_movie = publisher ? publisher_movie : 1;
+    session.cutscene = std::make_unique<Cutscene>(animation_directory(session.game),publisher ? "IPLAY" : "INTRO1",
+                                                 session.globals,session.frontend->state());
     if (session.audio) { session.audio->stop_music(); session.cutscene->initialize_audio(*session.audio); }
     return session;
 }
 
 void complete_cutscene(MissionSession& session, CutsceneEnd end) {
     session.movie_video_work = 0;
-    if (session.opening_movie == 1 && end == CutsceneEnd::finished) {
+    session.splash_updates = 0;
+    if ((session.opening_movie == 1 || session.opening_movie == publisher_movie) && end == CutsceneEnd::finished) {
         auto previous = session.cutscene->render();
         session.cutscene.reset();
-        session.opening_movie = 2;
-        session.cutscene = std::make_unique<Cutscene>(session.game / "ANIMS","INTRO2",session.globals,session.frontend->state());
+        session.opening_movie = session.opening_movie == publisher_movie ? 1 : 2;
+        session.cutscene = std::make_unique<Cutscene>(animation_directory(session.game),
+            session.opening_movie == 1 ? "INTRO1" : "INTRO2",session.globals,session.frontend->state());
         session.movie_preparation = session.cutscene->preparation();
         session.movie_preparation_work = session.movie_preparation.remaining();
         session.movie_preparation_frame = std::move(previous);
+        if (session.opening_movie == 1) {
+            const auto image = session.globals.load(1004);
+            Planes planes{};
+            copy_image(image, planes);
+            session.movie_preparation_frame.pixels = indexed_pixels(planes);
+            std::copy_n(image.begin(), palette_bytes, session.movie_preparation_frame.palette.begin());
+            session.splash_updates = 3500 * mission_tick_rate / 1000;
+        }
         if (session.audio) { session.audio->stop_music(); }
         return;
     }
     session.movie_preparation_work = 0;
     session.movie_preparation = {};
     session.movie_preparation_frame = {};
+    if (session.frontend->state().phase == FrontendPhase::main_menu) {
+        session.cutscene.reset();
+        load_demo(session);
+        return;
+    }
     if (session.opening_movie != 0) {
         session.opening_movie = 0;
         session.cutscene.reset();
@@ -248,7 +270,22 @@ void begin_results(MissionSession& session) {
 
 void finish_mission(MissionSession& session) {
     if (session.audio) { session.audio->stop(); }
-    save_profile(session.profile, session.frontend->finish_mission(session.mission->result()));
+    const auto result = session.mission->result();
+    const auto offset = session.frontend->state().sequence_offset;
+    save_profile(session.profile, session.frontend->finish_mission(result));
+    if (result.outcome == MissionOutcome::failed && session.movies == MoviePlayback::play) {
+        const auto name = mission_presentation(session.globals, offset).loss_movie;
+        const auto directory = animation_directory(session.game);
+        // The retail table names ADEATH but that movie is absent from the disc.
+        if (!name.empty() && std::filesystem::is_regular_file(directory / (name + ".SMK"))) {
+            session.cutscene = std::make_unique<Cutscene>(directory, name, session.globals, session.frontend->state());
+            if (session.audio) {
+                session.audio->stop_music();
+                session.cutscene->attach_audio(*session.audio);
+            }
+            return;
+        }
+    }
     load_mission(session);
     const auto state = session.frontend->state();
     if (session.frontend_playback == FrontendPlayback::interactive && state.phase == FrontendPhase::main_menu) { load_demo(session); return; }
@@ -280,7 +317,7 @@ void frontend_key(MissionSession& session, std::uint32_t scan, KeyShift shift, c
     if (phase == FrontendPhase::opening_movies) {
         session.opening_movie = 1;
         session.cutscene.reset();
-        session.cutscene = std::make_unique<Cutscene>(session.game / "ANIMS","INTRO1",session.globals,session.frontend->state());
+        session.cutscene = std::make_unique<Cutscene>(animation_directory(session.game),"INTRO1",session.globals,session.frontend->state());
         if (session.audio) { session.audio->stop(); session.audio->stop_music(); session.cutscene->attach_audio(*session.audio); }
         return;
     }
@@ -318,6 +355,43 @@ void frontend_key(MissionSession& session, std::uint32_t scan, KeyShift shift, c
     }
     if (session.audio && state.music_type != previous_music) { session.audio->music_track(state.tracks.at(state.music_type)); }
     if (movie && session.audio && state.phase == FrontendPhase::main_menu) { session.audio->music_track(state.tracks.at(state.music_type)); }
+}
+
+bool can_restart_mission(const MissionSession& session) {
+    if (!session.mission || session.cutscene || session.frontend->state().phase != FrontendPhase::mission_request) {
+        return false;
+    }
+    const auto state = session.mission->state();
+    return state.phase == MissionPhase::playing && state.finish == FinishKind::none;
+}
+
+MissionFrame restart_mission(MissionSession& session, RenderTiming timing) {
+    if (!can_restart_mission(session)) {
+        throw std::runtime_error("Restart requires an active mission");
+    }
+    // Reuse the entry inventory and craft, even after a pickup or vehicle change.
+    const auto request = session.mission->request();
+    auto path = session.game / request.level_file;
+    path.replace_extension(".SLV");
+    auto mission = std::make_unique<Mission>(Archive::open(path), request, session.frontend->configuration(),
+                                             &session.globals);
+    const auto frontend = session.frontend->state();
+    const auto track = frontend.tracks.at(frontend.music_type);
+    std::swap(mission, session.mission);
+    try {
+        // A new mission has no retained camera until its first committed frame.
+        timing.pass = RenderPass::commit;
+        timing.previous_state = nullptr;
+        session.audio->stop();
+        session.audio->music_track(track);
+        auto frame = render_session(session, timing);
+        session.previous_keys.fill(false);
+        session.previous_state.reset();
+        return frame;
+    } catch (...) {
+        std::swap(mission, session.mission);
+        throw;
+    }
 }
 
 void abort_mission(MissionSession& session) {

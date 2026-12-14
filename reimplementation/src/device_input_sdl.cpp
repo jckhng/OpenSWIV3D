@@ -14,6 +14,24 @@ public:
         }
     }
     ~Impl() { close(); }
+    void impact(int strength) {
+#if SDL_VERSION_ATLEAST(2, 0, 9)
+        if (!joystick_ || strength < 25 || !SDL_JoystickGetAttached(joystick_)) {
+            return;
+        }
+        const auto now = SDL_GetTicks();
+        constexpr Uint32 cooldown_ms = 125, duration_ms = 65;
+        if (rumbling_ && now - last_impact_ < cooldown_ms) {
+            return;
+        }
+        last_impact_ = now;
+        constexpr int max_low_motor = 11000;
+        const auto low = static_cast<Uint16>(max_low_motor * std::min(strength, 100) / 100);
+        rumbling_ = SDL_JoystickRumble(joystick_, low, low / 4, duration_ms) == 0;
+#else
+        (void)strength;
+#endif
+    }
     DeviceInput poll(InputFocus focus, PointerMode pointer, const ControllerOptions& options) {
         DeviceInput result;
         if (joystick_ && !SDL_JoystickGetAttached(joystick_)) {
@@ -42,6 +60,12 @@ public:
         SDL_JoystickUpdate();
         result.joystick_connected = joystick_ != nullptr;
         const bool foreground = focus == InputFocus::foreground;
+#if SDL_VERSION_ATLEAST(2, 0, 9)
+        if (!foreground && joystick_ && rumbling_) {
+            SDL_JoystickRumble(joystick_, 0, 0, 0);
+            rumbling_ = false;
+        }
+#endif
         if (foreground && joystick_) {
             if (controller_) {
                 result.joystick =
@@ -52,17 +76,22 @@ public:
                 const auto button = [&](SDL_GameControllerButton value) {
                     return SDL_GameControllerGetButton(controller_, value) != 0;
                 };
-                if (button(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {
-                    result.joystick[0] = -128;
-                }
-                if (button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) {
-                    result.joystick[0] = 128;
-                }
-                if (button(SDL_CONTROLLER_BUTTON_DPAD_UP)) {
-                    result.joystick[1] = 128;
-                }
-                if (button(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) {
-                    result.joystick[1] = -128;
+                result.stick_layout = options.layout;
+                result.ground = options.ground;
+                // Twin stick receives D-pad actions through the pilot's digital bindings.
+                if (options.layout == StickLayout::pilot) {
+                    if (button(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {
+                        result.joystick[0] = -128;
+                    }
+                    if (button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) {
+                        result.joystick[0] = 128;
+                    }
+                    if (button(SDL_CONTROLLER_BUTTON_DPAD_UP)) {
+                        result.joystick[1] = 128;
+                    }
+                    if (button(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) {
+                        result.joystick[1] = -128;
+                    }
                 }
                 result.joystick_buttons = {
                     {button(SDL_CONTROLLER_BUTTON_A) ||
@@ -121,6 +150,7 @@ private:
         } else if (joystick_) {
             SDL_JoystickClose(joystick_);
         }
+        rumbling_ = false;
         controller_ = nullptr;
         joystick_ = nullptr;
     }
@@ -129,9 +159,12 @@ private:
     SDL_Joystick* joystick_ = nullptr;
     std::uint64_t next_probe_ = 0;
     bool relative_ = false;
+    bool rumbling_ = false;
+    Uint32 last_impact_ = 0;
 };
 DeviceInputHost::DeviceInputHost() : impl_(std::make_unique<Impl>()) {}
 DeviceInputHost::~DeviceInputHost() = default;
+void DeviceInputHost::impact(int strength) { impl_->impact(strength); }
 DeviceInput DeviceInputHost::poll(InputFocus focus, PointerMode pointer, const ControllerOptions& options) {
     return impl_->poll(focus, pointer, options);
 }

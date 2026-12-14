@@ -44,8 +44,10 @@ struct WindowPosition {
     int x = 0, y = 0;
 };
 
+constexpr int balanced_music = 10;
+
 struct NativeOptions {
-    detail::OutputLevels audio;
+    detail::OutputLevels audio{detail::full_output_volume, balanced_music, detail::full_output_volume};
     ControllerOptions controller;
     PresentationOptions presentation;
     WindowMode mode = WindowMode::windowed;
@@ -55,12 +57,19 @@ struct NativeOptions {
     RenderResolution resolution = RenderResolution::original;
     DrawDistance draw_distance = DrawDistance::original;
     DistanceFog fog = DistanceFog::off;
+    TerrainFilter terrain_filter = TerrainFilter::point;
     CombatEffectQuality combat_effects = CombatEffectQuality::original;
     LightingQuality lighting = LightingQuality::off;
     SceneryQuality scenery = SceneryQuality::original;
     int window_width = 960, window_height = 720;
     std::optional<WindowPosition> position;
 };
+
+struct Installation {
+    std::filesystem::path game, cue;
+};
+Installation load_installation(const std::filesystem::path& path);
+void save_installation(const std::filesystem::path& path, const Installation& installation);
 
 void validate_native_options(const NativeOptions& options);
 void validate_native_options_destination(const std::filesystem::path& path,

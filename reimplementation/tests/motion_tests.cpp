@@ -1,4 +1,5 @@
 #include "../src/motion.hpp"
+#include "../src/flight.hpp"
 #include "../src/clock.hpp"
 #include "../src/input_script.hpp"
 #include "../src/mission_render.hpp"
@@ -27,6 +28,15 @@ void test_clock() {
     require(frames == 600, "60 fps presentation accumulated deadline drift");
     clock.elapse(1000000000);
     require(clock.take_frame() && !clock.take_frame(), "A host stall queued duplicate catch-up presentations");
+    clock.elapse(18000000);
+    require(clock.take_frame() && std::abs(clock.sample(0.72) - 2.0 / 3.0) < 1e-6,
+            "A late wake moved the scheduled sample");
+    require(clock.sample(0.01) == 0, "Late frame extrapolated before the previous simulation tick");
+    swiv3d::detail::PresentationClock loaded;
+    loaded.take_frame();
+    loaded.elapse(25000000);
+    require(loaded.take_frame() && loaded.sample(0.75) > 0.65,
+            "Slow presentation snapped motion back to the previous 60 Hz deadline");
     swiv3d::detail::CompatibilityClock original;
     original.elapse(12500000);
     require(original.update_fraction() > 0.49 && original.update_fraction() < 0.51,
@@ -60,6 +70,17 @@ void test_motion() {
     require(middle.entities[0].words[7] == 0 && middle.entities[0].words[13] == 0 &&
             middle.landscape_clock.rotor == 5 && middle.grid[0] == 1,
             "Interpolated motion took the long path across a world or angle boundary");
+    auto sparse = current;
+    EntityState spawned;
+    spawned.slot = static_cast<int>(object_slots);
+    spawned.words[0] = 1;
+    spawned.words[7] = 180;
+    sparse.entities.insert(sparse.entities.begin(), spawned);
+    sparse.grid[0] = spawned.slot;
+    const auto added = detail::interpolate_motion(previous, sparse, 0.5);
+    require(added.entities[0].words[7] == 180 && added.entities[1].words[7] == 0 &&
+                added.grid[0] == spawned.slot && added.entities[0].words[0] == 1,
+            "Sparse or newly allocated slots broke interpolated spatial ordering");
     const auto flash = detail::interpolate_motion(previous, current, 0.5, {1});
     require((flash.entities[0].words[1] & 0x20000) != 0 && current.entities[0].words[1] == 0 &&
             (detail::interpolate_motion(previous, current, 0.5).entities[0].words[1] & 0x20000) == 0,
@@ -69,6 +90,23 @@ void test_motion() {
             "Interpolation did not relink the previous actor cell");
     require(current.entities[0].words[7] == 100 && current.grid[63] == no_entity,
             "Interpolation mutated retained gameplay state");
+    auto before_scan = previous;
+    auto after_scan = current;
+    before_scan.entities.front().words[6] = 60;
+    after_scan.entities.front().words[6] = 61;
+    detail::search_flight_target(after_scan);
+    require(after_scan.entities.front().words[6] == 0 &&
+            detail::interpolate_motion(before_scan, after_scan, 0.5).entities.front().words[7] == 0,
+            "A player target scan interrupted interpolation");
+
+    auto wet = current;
+    auto dry = previous;
+    dry.entities[0].words[26] = wet.entities[0].words[26] = static_cast<int>(Behavior::ground_skimmer);
+    dry.entities[0].words[19] = 980;
+    wet.entities[0].words[19] = 982;
+    const auto crossing = detail::interpolate_motion(dry, wet, 0.5);
+    require(crossing.entities[0].words[7] == 0 && crossing.entities[0].words[19] == 982,
+            "Skimmer lost motion interpolation at the waterline");
     current.entities[0].words[19] = 991;
     require(detail::interpolate_motion(previous, current, 0).entities[0].words[7] == 100,
             "A vehicle change interpolated stale actor geometry");
@@ -178,6 +216,98 @@ void test_enhanced_resources(const std::filesystem::path& game, const std::files
     }
 }
 
+void test_widescreen_edges(const swiv3d::detail::MissionSession& session, const std::vector<std::uint8_t>& bytes,
+                           const std::map<std::uint32_t, swiv3d::Resource>& directory) {
+    using namespace swiv3d;
+    auto state = session.mission->state();
+    const auto player = *std::find_if(state.entities.begin(), state.entities.end(),
+                                      [&](const auto& actor) { return actor.slot == state.player; });
+    state.entities = {player, player};
+    auto& target = state.entities.back();
+    target.slot = state.player == 0 ? 1 : 0;
+    target.words[22] = target.slot;
+    auto& lock = state.entities.front().words[22];
+    const int x = player.words[7] >> 8, y = (player.words[8] >> 8) + 220, z = player.words[9] >> 8;
+    detail::Camera camera;
+    camera.followed = state.player;
+    camera.position = {float(x), float(y), float(z - 450)};
+    camera.target = {float(x), float(y), float(z + 400)};
+    const auto place = [&](int offset, int lift) {
+        target.words[7] = (x + offset) * 256;
+        target.words[8] = (y + lift) * 256;
+        target.words[9] = (z + 350) * 256;
+        state.grid.fill(no_entity);
+        for (auto& actor : state.entities) {
+            auto& cell = state.grid[((actor.words[9] >> 17) & 63) * 64 + ((actor.words[7] >> 17) & 63)];
+            actor.words[0] = cell;
+            cell = actor.slot;
+        }
+    };
+    const auto height = [&](int u, int v) { return session.mission->height(u, v); };
+    const auto render = [&](detail::Camera& view, RenderResolution resolution, RenderOutput output, int scale) {
+        RenderTiming timing;
+        timing.pass = RenderPass::preview;
+        timing.resolution = resolution;
+        timing.output = output;
+        timing.presentation.hud_scale = scale;
+        return detail::render_mission(state, session.frontend->state(), bytes, directory, height,
+                                      &session.globals, &view, timing);
+    };
+
+    constexpr auto wide = RenderResolution::r1280x720;
+    constexpr int tether = 0x400;
+    state.line_colour = 201;
+    target.words[23] = state.player;
+    for (int side : {-1, 1}) {
+        // Extend the tether past the viewport with a slope below one pixel per column.
+        place(side * 670, 45);
+        lock = state.player;
+        state.objective_targets.clear();
+        auto view = camera;
+        target.words[1] |= tether;
+        const auto line = render(view, wide, RenderOutput::pixels, 100);
+        target.words[1] &= ~tether;
+        view = camera;
+        const auto blank = render(view, wide, RenderOutput::pixels, 100);
+        const auto changes = [](const MissionFrame& a, const MissionFrame& b, int column) {
+            int count = 0;
+            for (int row = 0; row < a.size.height; ++row) {
+                const int index = row * a.size.width + column;
+                if (a.pixels[index] != b.pixels[index]) { ++count; }
+            }
+            return count;
+        };
+        const int edge = side < 0 ? 0 : line.size.width - 1;
+        require(changes(line, blank, edge) == 2, "Clipped pickup tether left a vertical streak or lost its endpoint");
+        require(changes(line, blank, line.size.width - 1 - edge) == 0, "Pickup tether wrapped to the opposite edge");
+
+        // The committed camera uses the original field of view, even for a wide preview.
+        place(side * 522, 0);
+        view = camera;
+        const auto background = render(view, wide, RenderOutput::pixels, 100);
+        for (int marker : {0, 3}) {
+            lock = marker == 0 ? target.slot : no_entity;
+            if (marker == 3) { state.objective_targets = {{target.slot, 0}}; }
+            auto retained = camera;
+            render(retained, RenderResolution::original, RenderOutput::feedback, 100);
+            auto fresh = camera;
+            const auto reference = render(fresh, wide, RenderOutput::feedback, 100);
+            require(reference.target_markers[marker + 2] >= 0, "Missing widescreen target fixture");
+            for (int scale : {100, 125, 150}) {
+                view = retained;
+                const auto frame = render(view, wide, RenderOutput::pixels, scale);
+                const int center = frame.target_markers[marker];
+                require(std::abs(center - reference.target_markers[marker]) <= 1,
+                        "Retained 4:3 marker drifted away from a stationary widescreen target");
+                require(frame.pixels != background.pixels, "Widescreen ring disappeared near the viewport edge");
+                if (scale == maximum_overlay_scale) {
+                    require(changes(frame, background, edge) > 0, "Scaled ring clipped before the viewport edge");
+                }
+            }
+        }
+    }
+}
+
 void test_accessibility_resources(const std::filesystem::path& game, const std::filesystem::path& startup,
                                   const std::filesystem::path& output) {
     using namespace swiv3d;
@@ -200,7 +330,8 @@ void test_accessibility_resources(const std::filesystem::path& game, const std::
                     const auto frame = detail::render_session(session, timing);
                     compare_state(state, session.mission->state());
                     const auto name = std::string(demo ? "menu-" : "mission-") +
-                                      std::to_string(frame.size.width) + "-" + std::to_string(hud) + "-" +
+                                      std::to_string(frame.size.width) + "x" + std::to_string(frame.size.height) +
+                                      "-" + std::to_string(hud) + "-" +
                                       std::to_string(text) + ".ppm";
                     write_frame(frame, output / name);
                 }
@@ -219,6 +350,7 @@ void test_accessibility_resources(const std::filesystem::path& game, const std::
     for (const auto& resource : archive.resources()) {
         directory.emplace(resource.id, resource);
     }
+    test_widescreen_edges(session, bytes, directory);
     auto state = session.mission->state();
     auto player = std::find_if(state.entities.begin(), state.entities.end(),
                                [&](const auto& actor) { return actor.slot == state.player; });
@@ -274,6 +406,24 @@ void test_accessibility_resources(const std::filesystem::path& game, const std::
         timing.resolution = resolution;
         const auto world = detail::render_mission(state, session.frontend->state(), bytes, directory, height,
                                                   &session.globals, nullptr, timing);
+        if (resolution == RenderResolution::original) {
+            const auto palette = session.mission->resource(11003);
+            for (const int aim : {-128, 128}) {
+                auto frame = world;
+                detail::draw_initial_hud(frame, session.globals, session.frontend->state(), state,
+                                         session.mission->resource(103), session.mission->resource(108),
+                                         palette, detail::MapMarkers::normal, {}, aim);
+                const int direction = aim < 0 ? -1 : 1;
+                int visible = 0;
+                for (int x = 5; x <= 19; ++x) {
+                    const auto colour = frame.pixels[55 * image_width + 34 + direction * x] * 3;
+                    if (std::min({palette[colour], palette[colour + 1], palette[colour + 2]}) >= 48) {
+                        ++visible;
+                    }
+                }
+                require(visible >= 4, "Ground aim is indistinct against radar terrain");
+            }
+        }
         for (int weapon = 0; weapon < 20; ++weapon) {
             state.weapons.requested = weapon;
             auto frame = world;
@@ -281,7 +431,8 @@ void test_accessibility_resources(const std::filesystem::path& game, const std::
                                      session.mission->resource(103), session.mission->resource(108),
                                      session.mission->resource(11003), detail::MapMarkers::normal,
                                      {150, 150, 100, 100});
-            write_frame(frame, output / ("inventory-" + std::to_string(frame.size.width) + "-" +
+            write_frame(frame, output / ("inventory-" + std::to_string(frame.size.width) + "x" +
+                                         std::to_string(frame.size.height) + "-" +
                                          std::to_string(weapon) + ".ppm"));
         }
     }

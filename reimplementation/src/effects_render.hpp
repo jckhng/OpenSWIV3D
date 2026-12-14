@@ -12,7 +12,12 @@ inline std::uint8_t fade_flame_sample(std::uint8_t sample, int opacity) {
     return static_cast<std::uint8_t>((sample & ~mask) +
                                      ((sample & mask) * opacity / particle_opacity_levels));
 }
+struct WashPuff {
+    VisualParticle particle;
+    int opacity = 0, table = 0;
+};
 struct EffectsView {
+    std::array<WashPuff, 12> wash{};
     RasterRect clip;
     int projection_width = 319, projection_height = 531, far_depth = original_draw_depth;
     CombatEffectQuality quality = CombatEffectQuality::original;

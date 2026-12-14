@@ -35,6 +35,12 @@ constexpr int raster_masked_texel = 2;
 constexpr int raster_video_group = 4;
 constexpr int raster_particle_clip = 8;
 constexpr int raster_warm_light = 16;
+// Enhanced opaque geometry only. Models carry 24.8 depth in auxiliary/dauxiliary.
+constexpr int raster_depth_test = 32;
+constexpr int raster_bilinear = 64;
+constexpr int raster_mipmapped = 128;
+// Allow ground decals to span the fixed mesh diagonal without cutting into it.
+constexpr int terrain_depth_bias = 32;
 
 struct RasterRect {
     int x = 0, y = 0, width = 0, height = 0;
@@ -69,7 +75,9 @@ struct RasterAssets {
     bool pack_applied = false;
     int flame = 0, sprites = 0, hud = 0;
     std::size_t flame_size = 0, sprites_size = 0, hud_size = 0;
-    int alpha = 0, water = 0, fog = 0, effects_blend = 0, effects_dust = 0, lighting = 0;
+    int alpha = 0, water = 0, fog = 0, effects_blend = 0, effects_dust = 0;
+    int effects_wash = 0, effects_spray = 0, lighting = 0;
+    int terrain_blends = 0, terrain_mips = 0;
 };
 
 struct RasterBatch {
@@ -78,12 +86,20 @@ struct RasterBatch {
     RasterRect bounds;
 };
 
+// Independent screen columns contain only clipped, opaque perspective spans.
+struct TerrainBatch {
+    std::vector<RasterSpan> spans;
+    std::vector<RasterDepth> depths;
+    std::vector<RasterLight> lights;
+};
+
 class RasterScene {
 public:
     RasterScene(FrameSize size, std::shared_ptr<const RasterAssets> assets,
                 RasterDepthMode depth = RasterDepthMode::none,
-                RasterLightMode lighting = RasterLightMode::none);
+                RasterLightMode lighting = RasterLightMode::none, std::shared_ptr<RasterScene> previous = {});
     void append(RasterSpan span, RasterDepth depth = {}, RasterLight light = {});
+    void append_terrain(const TerrainBatch& batch, int left, int right);
     void finish();
     void solid(RasterRect bounds, std::uint8_t colour);
     void lookup(RasterRect bounds, std::uint8_t code, int table, std::optional<int> source_x = {});

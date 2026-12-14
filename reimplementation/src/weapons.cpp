@@ -50,7 +50,7 @@ enum WeaponPhase { deploy = 0, reload = 1, extending = 2, ready = 10, release = 
 enum class MountPose { moving, ready };
 constexpr std::array<int, 20> ammo_grants{{6,3,2,3,2,2,2,1,2,1,2,2,2,3,2,1,2,1,2,80}};
 constexpr std::array<int, 20> ammo_limits{{100,60,30,40,20,20,20,10,20,10,40,30,15,40,20,5,20,10,20,500}};
-constexpr std::array<int, 20> craft_masks{{31,31,31,31,31,31,31,31,31,18,31,31,31,31,31,31,31,31,31,22}};
+constexpr std::array<int, 20> craft_masks{{63,63,63,63,63,63,63,63,63,50,63,63,63,63,63,63,63,63,63,54}};
 constexpr std::array<std::array<int, 3>, 5> tracking_vectors{{
     {{0,0,1000}}, {{-44,0,999}}, {{44,0,999}}, {{0,44,999}}, {{0,-44,999}}
 }};
@@ -220,7 +220,7 @@ void Combat::reveal_pickup(EntityState& actor) {
     result.words[21] = actor.words[21];
 }
 
-void Combat::primary(EntityState& player) {
+void Combat::primary(EntityState& player, int aim) {
     if (state_.weapons.primary_level < 0 || state_.weapons.primary_level > 19) {
         throw std::runtime_error("Invalid primary gun level");
     }
@@ -232,7 +232,7 @@ void Combat::primary(EntityState& player) {
         const auto behavior = shot.kind == 2 ? Behavior::falling_bullet : shot.kind > 2 ? Behavior::homing_bullet : Behavior::bullet;
         auto& bullet = spawn(player, projectile_flags, shot.damage, models[shot.kind], behavior);
         bullet.words[5] = lifetimes[shot.kind];
-        bullet.words[13] = player.words[13] + shot.yaw;
+        bullet.words[13] = player.words[13] + aim + shot.yaw;
         bullet.words[14] = state_.gun_pitch + shot.pitch;
         if (shot.kind < 3) {
             const auto v = rotate(bullet, {{shot.sideways,shot.vertical,shot.speed}});
@@ -300,7 +300,7 @@ void Combat::special_update() {
     if (weapon.selected != no_entity) {
         if (weapon.selected > 1) { special_family(); } else {
             const bool pair = weapon.selected == 1;
-            const bool ground = state_.flight.craft == CraftKind::buggy || state_.flight.craft == CraftKind::ski;
+            const bool ground = ground_vehicle(state_.flight.craft);
             const bool hover = state_.flight.craft == CraftKind::hover;
             const int deployment = pair ? pair_deployment : single_deployment;
             const int side = ground ? 125 : hover ? 200 : 100;

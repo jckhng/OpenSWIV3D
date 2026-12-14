@@ -72,6 +72,7 @@ void CombatEffects::emit(Behavior behavior, const std::array<std::int32_t, 3>& p
     }
 }
 void CombatEffects::advance(const Height& height) {
+    advance_sites(height);
     emitted_ = 0;
     for (auto& p : particles_) {
         p.previous = p.position;

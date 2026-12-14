@@ -2,6 +2,19 @@
 
 Reviewed on 15 November 2026 for OpenSWIV3D 0.1.0-alpha.6.
 
+## Alpha.9 release scope
+
+The Windows x64 packages use a static Microsoft C/C++ runtime for the player
+and decoder. The SDL2 package includes SDL2 2.32.10 and its license alongside
+the OpenGL and software launchers. The Win32 package uses software rendering.
+The 25-mission Assault campaign remains experimental.
+
+For each release, verify the archive hashes and contents, check executable
+and DLL imports, and compare the source ZIP with the checkout. Keep game
+data, local settings and test profiles separate. Follow TESTING.md on a clean
+Windows installation. Checks with an isolated profile on a development PC
+leave that verification pending.
+
 ## Alpha.7 follow-up
 
 The alpha.7 candidate incorporates private frontend/mission handler extraction

@@ -21,6 +21,7 @@ void advance_session(MissionSession& session, const KeyboardState& keyboard, con
             if (keys[scan] && !session.previous_keys[scan]) { pressed = true; break; }
         }
         if (pressed) { complete_cutscene(session,CutsceneEnd::skipped); }
+        else if (session.splash_updates != 0) { --session.splash_updates; }
         else if (session.movie_timing == MovieTiming::updates && session.movie_preparation_work != 0) {
             constexpr auto work_per_update = CompatibilityClock::cpu_frequency / mission_tick_rate;
             session.movie_preparation.elapse(work_per_update,work_per_update);
@@ -105,7 +106,7 @@ MissionFrame render_session(MissionSession& session, RenderTiming timing, const 
     const bool commit = timing.pass == RenderPass::commit;
     if (commit) { session.render_rate = timing.frames_per_second; }
     if (session.cutscene) {
-        return session.movie_preparation_work != 0 || session.movie_video_work != 0 ? session.movie_preparation_frame : session.cutscene->render();
+        return session.splash_updates || session.movie_preparation_work != 0 || session.movie_video_work != 0 ? session.movie_preparation_frame : session.cutscene->render();
     }
     if (session.frontend->state().phase == FrontendPhase::credits) {
         constexpr std::array<unsigned,credit_page_count> credit_images{1003,1002,1001};
@@ -171,7 +172,7 @@ std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_
     }
     if (!session.audio) { return std::vector<std::int16_t>(frames * 2); }
     session.audio->effects_volume(session.frontend->state().volumes[2]);
-    if (session.movie_timing == MovieTiming::updates || !session.cutscene) { return session.audio->mix_device(frames, levels); }
+    if (session.movie_timing == MovieTiming::updates || !session.cutscene || session.splash_updates) { return session.audio->mix_device(frames, levels); }
     std::vector<std::int16_t> output;
     output.reserve(frames * 2);
     constexpr auto frames_per_millisecond = device_audio_rate / 1000;
@@ -210,7 +211,7 @@ std::vector<std::int16_t> mix_session_device(MissionSession& session, std::size_
             session.movie_video_work -= std::min(session.movie_video_work,cpu_work);
             if (session.movie_video_work == 0) { session.movie_preparation_frame = {}; }
         }
-        if (!session.cutscene) {
+        if (!session.cutscene || session.splash_updates) {
             const auto tail = session.audio->mix_device(frames);
             output.insert(output.end(),tail.begin(),tail.end());
             break;

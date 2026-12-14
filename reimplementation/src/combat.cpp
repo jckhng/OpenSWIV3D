@@ -75,6 +75,8 @@ void Combat::apply_cheat(int action) {
     case 201: setup_vehicle(CraftKind::buggy); break;
     case 202: setup_vehicle(CraftKind::ski); break;
     case 203: setup_vehicle(CraftKind::hover); break;
+    case 204: setup_vehicle(CraftKind::land_speeder); break;
+    case 205: setup_vehicle(CraftKind::skimmer); break;
     default: throw std::runtime_error("Unsupported cheat craft");
     }
 }
@@ -644,9 +646,21 @@ void Combat::update(EntityState& actor) {
         --w[6];
         break;
     }
+    case Behavior::alien_intro: alien_intro(actor); break;
+    case Behavior::alien_base:
+    case Behavior::alien_drone:
+    case Behavior::alien_gun: alien_actor(actor); break;
+    case Behavior::alien_charge:
+    case Behavior::alien_glow:
+    case Behavior::alien_projectile: alien_attack(actor); break;
+    case Behavior::skimmer_station:
+    case Behavior::hover_station:
+    case Behavior::alien_change: alien_exchange(actor); break;
     case Behavior::helicopter_change:
     case Behavior::buggy_change:
     case Behavior::ski_change:
+    case Behavior::ground_speeder:
+    case Behavior::ground_skimmer:
     case Behavior::ground_buggy:
     case Behavior::ground_ski: vehicle_actor(actor); break;
     case Behavior::buggy_exit: vehicle_actor(actor); break;
@@ -883,14 +897,14 @@ void Combat::collide(std::size_t index) {
             const int force = push_only ? 4 : 8;
             for (int i = 0; i < 3; ++i) {
                 const int normal = delta[i];
-                if ((aw[1] & 2) != 0) { aw[10+i] -= normal * force; }
-                if ((bw[1] & 2) != 0) { bw[10+i] += normal * force; }
+                if ((aw[1] & 2) != 0 && aw[26] != static_cast<int>(Behavior::alien_base)) { aw[10+i] -= normal * force; }
+                if ((bw[1] & 2) != 0 && bw[26] != static_cast<int>(Behavior::alien_base)) { bw[10+i] += normal * force; }
             }
         }
     }
 }
 
-void Combat::advance(const KeyboardState& keys) {
+void Combat::advance(const KeyboardState& keys, StickLayout layout, GroundControls ground) {
     ++state_.game_counter;
     auto& player = entity(state_.player);
     const bool demo = player.words[26] == static_cast<int>(Behavior::demo_helicopter);
@@ -947,12 +961,15 @@ void Combat::advance(const KeyboardState& keys) {
     constexpr int light_decay = 30;
     for (auto& light : state_.lighting) { light = std::max(0, light - light_decay); }
     if (state_.finish_counter >= 0) { ++state_.finish_counter; }
+    if (layout != StickLayout::twin) {
+        ground = GroundControls::classic;
+    }
     if (!demo && !state_.extracting && state_.finish != FinishKind::death && state_.flight.control == PlayerControl::normal) {
         weapon_controls(keys);
-        if (keys[state_.flight.bindings[6]]) { primary(player); }
+        if (keys[state_.flight.bindings[6]]) { primary(player, ground_aim(state_.flight, ground)); }
         state_.weapons.primary_held = keys[state_.flight.bindings[6]] ? 1 : 0;
     }
-    if (state_.extracting && (state_.flight.craft == CraftKind::buggy || state_.flight.craft == CraftKind::ski)) {
+    if (state_.extracting && ground_vehicle(state_.flight.craft)) {
         finish_vehicle();
     } else if (state_.extracting) {
         auto& attitude = state_.flight.attitude;
@@ -964,8 +981,10 @@ void Combat::advance(const KeyboardState& keys) {
     } else if (!demo && state_.finish != FinishKind::death) {
         if (state_.flight.control == PlayerControl::normal &&
             (state_.flight.craft == CraftKind::helicopter || state_.flight.craft == CraftKind::hover)) {
-            control_helicopter(player, state_.flight, keys, entity(player.words[22]));
-        } else { vehicle_control(keys); }
+            control_helicopter(player, state_.flight, keys, entity(player.words[22]), layout);
+        } else {
+            vehicle_control(keys, layout, ground);
+        }
     }
     if (!demo && state_.finish != FinishKind::death) { track_gun(player); special_update(); }
     if (state_.finish == FinishKind::success && state_.finish_counter == 25) {

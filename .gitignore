@@ -12,6 +12,7 @@ __pycache__/
 *.bd
 *.cfg
 settings.ini
+installation.txt
 *.slv
 *.smk
 *.scr
@@ -49,3 +50,5 @@ CMakeFiles/
 *.log
 *.os3
 *.os3.tmp.*
+*.osr
+*.osr.tmp.*

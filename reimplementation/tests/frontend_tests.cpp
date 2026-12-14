@@ -89,13 +89,14 @@ std::vector<std::uint8_t> strings() {
     return data;
 }
 
-enum class CampaignFixture { single_mission, two_missions, completed_campaign };
+enum class CampaignFixture { single_mission, two_missions, completed_campaign, alternate_music };
 
 swiv3d::Archive globals(CampaignFixture fixture = CampaignFixture::single_mission) {
     std::map<std::uint32_t, std::vector<std::uint8_t>> members;
     for (auto id : {1000, 100, 200, 501, 502, 503, 504, 505, 506, 507, 508, 510, 511, 512, 600, 800, 700}) {
         members[id] = {0};
     }
+    if (fixture == CampaignFixture::alternate_music) { members[2] = {0,1,0,0}; }
     members[100] = strings();
     members[508].resize(384 * 4);
     for (std::size_t i = 0; i < 384; ++i) {
@@ -114,6 +115,7 @@ swiv3d::Archive globals(CampaignFixture fixture = CampaignFixture::single_missio
     for (std::size_t i = 0; i < 6; ++i) {
         sequence[100 + i * 2] = static_cast<std::uint8_t>(i + 1);
     }
+    if (fixture == CampaignFixture::alternate_music) { sequence[110] = 1; }
     put(sequence, 112, 300);
     sequence[116] = 'T'; sequence[117] = 'E'; sequence[118] = 'S'; sequence[119] = 'T';
     if (fixture == CampaignFixture::two_missions) {
@@ -124,12 +126,18 @@ swiv3d::Archive globals(CampaignFixture fixture = CampaignFixture::single_missio
         sequence[164] = 'N'; sequence[165] = 'E'; sequence[166] = 'X'; sequence[167] = 'T';
     }
     if (fixture == CampaignFixture::completed_campaign) {
-        sequence.resize(12 * 16);
-        put(sequence,128,500);
-        sequence[132] = 'E'; sequence[133] = 'N'; sequence[134] = 'D';
-        put(sequence,144,200); put(sequence,148,999);
-        put(sequence,160,UINT32_MAX - 1);
-        put(sequence,176,UINT32_MAX);
+        constexpr auto end = 128 + 16 * 32;
+        sequence.resize(end + 64);
+        for (int level = 1; level < 17; ++level) {
+            const auto entry = 128 + (level - 1) * 32;
+            put(sequence,entry,200); put(sequence,entry + 4,level);
+            put(sequence,entry + 16,300); sequence[entry + 20] = 'T';
+        }
+        put(sequence,end,500);
+        sequence[end + 4] = 'E'; sequence[end + 5] = 'N'; sequence[end + 6] = 'D';
+        put(sequence,end + 16,200); put(sequence,end + 20,999);
+        put(sequence,end + 32,UINT32_MAX - 1);
+        put(sequence,end + 48,UINT32_MAX);
     }
     std::vector<std::uint8_t> archive;
     std::vector<swiv3d::Resource> directory;
@@ -367,13 +375,25 @@ void test_result_carry_and_profile_reload() {
             "Reload/continue lost the saved ground checkpoint or downloaded the death loadout");
 }
 
+void test_alternate_music() {
+    const auto archive = globals(CampaignFixture::alternate_music);
+    swiv3d::Frontend frontend(archive,{});
+    require(frontend.state().tracks[0] == 2, "Demo selected missing track");
+    for (auto scan : {0x1c,0x1e,0x1c,0x1c,0x01,0x1c,0x01}) { frontend.press(scan); }
+    const auto tracks = frontend.state().tracks;
+    require(tracks[0] == 4 && tracks[1] == 5 && tracks[2] == 0, "Alternate CD bank or data track mismatch");
+}
+
 void test_campaign_completion() {
     const auto archive = globals(CampaignFixture::completed_campaign);
     swiv3d::Frontend frontend(archive,{});
     for (auto scan : {0x1c,0x1e,0x1c,0x1c,0x01,0x1c,0x01}) { frontend.press(scan); }
     swiv3d::MissionResult result{swiv3d::MissionOutcome::completed};
     result.profile = frontend.state().mission_profile;
-    frontend.finish_mission(result);
+    for (unsigned level = 0; level < 17; ++level) {
+        require(frontend.state().level == level, "Unexpected campaign level");
+        frontend.finish_mission(result);
+    }
     require(frontend.state().phase == swiv3d::FrontendPhase::briefing && frontend.state().movie == "END",
             "Final mission skipped the campaign outro");
     frontend.press(0x01);
@@ -393,14 +413,17 @@ void test_campaign_completion() {
     frontend.press(0x1c);
     require(frontend.state().phase == swiv3d::FrontendPhase::level_selection && frontend.state().selection == 0,
             "Completed pilot did not open its unlocked level selector");
-    while (frontend.state().selection != 100) { frontend.press(0xd0); }
-    frontend.press(0x1c);
+    const auto next_page = [&] {
+        for (int i = 0; i < 12 && frontend.state().selection != 100; ++i) { frontend.press(0xd0); }
+        require(frontend.state().selection == 100, "Missing next level page");
+        frontend.press(0x1c);
+    };
+    next_page();
     const auto page_rows = frontend.rows();
     require(frontend.state().selection == -100 &&
             std::any_of(page_rows.begin(),page_rows.end(),[](const auto& row) { return row.kind == 0 && row.value == 13; }),
             "Level selector lost its six-level overlapping page step");
-    while (frontend.state().selection != 100) { frontend.press(0xd0); }
-    frontend.press(0x1c);
+    next_page();
     const auto last_page = frontend.rows();
     require(std::any_of(last_page.begin(),last_page.end(),[](const auto& row) { return row.kind == 0 && row.value == 16; }) &&
             std::none_of(last_page.begin(),last_page.end(),[](const auto& row) { return row.kind == 0 && row.value == 100; }),
@@ -906,6 +929,7 @@ int main(int argc, char** argv) {
         test_screen_grab_entry();
         test_result_carry_and_profile_reload();
         test_death_results_headings();
+        test_alternate_music();
         test_campaign_completion();
         test_unlocked_key_remapping();
         test_raw_editor_keys();

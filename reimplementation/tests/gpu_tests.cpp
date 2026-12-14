@@ -1,13 +1,19 @@
 #include "../src/gles_renderer.hpp"
 #include "../src/input_script.hpp"
+#include "../src/edition.hpp"
 #include "../src/alpha.hpp"
+#include "../src/game_text.hpp"
 #include "../src/visibility.hpp"
 #include "effects_fixture.hpp"
 #include "asset_pack_fixture.hpp"
 #include "../src/combat_lighting.hpp"
 
+#ifdef SWIV3D_DESKTOP_GL_TEST
+#include "../src/sdl_runtime.hpp"
+#else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#endif
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -19,8 +25,32 @@ void require(bool condition, const char* message) {
     }
 }
 
+#ifdef SWIV3D_DESKTOP_GL_TEST
 class Context {
 public:
+    static constexpr auto profile = swiv3d::host::GlProfile::desktop;
+    static void* resolve(const char* name) { return SDL_GL_GetProcAddress(name); }
+    Context() {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        window_.reset(SDL_CreateWindow("OpenSWIV3D test", 0, 0, 640, 480, SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL));
+        if (!window_ || !(context_ = SDL_GL_CreateContext(window_.get()))) {
+            throw swiv3d::host::sdl_error("Cannot create hidden OpenGL context");
+        }
+    }
+    ~Context() { SDL_GL_DeleteContext(context_); }
+
+private:
+    swiv3d::host::SdlSubsystem runtime_{SDL_INIT_VIDEO};
+    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window_{nullptr, SDL_DestroyWindow};
+    SDL_GLContext context_ = nullptr;
+};
+#else
+class Context {
+public:
+    static constexpr auto profile = swiv3d::host::GlProfile::embedded;
+    static void* resolve(const char* name) { return reinterpret_cast<void*>(eglGetProcAddress(name)); }
     Context() {
         const auto platform =
             reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
@@ -70,6 +100,7 @@ private:
     EGLSurface surface_ = EGL_NO_SURFACE;
     EGLContext context_ = EGL_NO_CONTEXT;
 };
+#endif
 
 void test_blending(swiv3d::host::GlesRenderer& gpu) {
     using namespace swiv3d;
@@ -91,6 +122,41 @@ void test_blending(swiv3d::host::GlesRenderer& gpu) {
     require(pixels[10 * image_width + 10] == 3 && pixels[11 * image_width + 11] == 11 && pixels[0] == 0,
             "GPU indexed blending lost draw order, lookup identity or clear colour");
     gpu.present(640, 480, host::DisplayScaling::aspect);
+}
+
+void test_stream_reuse(swiv3d::host::GlesRenderer& gpu) {
+    using namespace swiv3d;
+    using namespace swiv3d::detail;
+    auto assets = std::make_shared<RasterAssets>();
+    assets->extra.resize(2 * 256);
+    assets->extra[7] = 7;
+    assets->extra[256 + 3] = 17;
+    constexpr int one_light_level = maximum_light_boost * 256 / light_levels;
+    MissionFrame frame;
+    frame.size = {128, 80};
+    // Grow all three streams, then shrink, clear and refill them with different values.
+    for (int count : {1, frame.size.width * frame.size.height, 31, 0, 8193}) {
+        frame.raster = std::make_shared<RasterScene>(frame.size, assets, RasterDepthMode::camera,
+                                                     RasterLightMode::warm);
+        const bool lit = count % 2 == 0;
+        for (int i = 0; i < count; ++i) {
+            RasterSpan span;
+            span.x = i % frame.size.width;
+            span.y = i / frame.size.width;
+            span.height = 1;
+            span.source = lit ? 3 : 7;
+            span.flags = raster_warm_light;
+            frame.raster->append(span, {count * depth_scale, 0}, {lit ? one_light_level : 0, 0});
+        }
+        gpu.render(frame);
+        const auto pixels = gpu.pixels();
+        const auto depth = gpu.depth();
+        require(depth.size() == pixels.size(), "Missing GPU stream depth");
+        for (int i = 0; i < frame.size.width * frame.size.height; ++i) {
+            require(pixels[i] == (i < count ? (lit ? 17 : 7) : 0) && depth[i] == (i < count ? count : 0),
+                    "GPU stream reuse retained stale colour, depth or light commands");
+        }
+    }
 }
 
 void test_ground_sampling(swiv3d::host::GlesRenderer& gpu) {
@@ -135,10 +201,42 @@ void test_ground_sampling(swiv3d::host::GlesRenderer& gpu) {
     const auto modern = gpu.pixels();
     require(std::all_of(modern.begin(), modern.end(), [](auto colour) { return colour == 16; }),
             "High-resolution terrain UV crossed into another material");
+
+    // Two crossing faces over the ground. The near leaf has a transparent hole.
+    for (auto mode : {RasterDepthMode::none, RasterDepthMode::camera}) {
+        frame.raster = std::make_shared<RasterScene>(frame.size, assets, mode);
+        span.flags = raster_depth_test;
+        frame.raster->append(span, {256 * 256, 0});
+        const auto face = [&](int x, int tile, int depth, int step) {
+            RasterSpan model;
+            model.x = x;
+            model.height = frame.size.height;
+            model.operation = RasterOp::textured_separate;
+            model.flags = raster_depth_test | raster_masked_texel;
+            model.source = assets->water + tile * 4096;
+            model.table = 256;
+            model.auxiliary = depth * 256;
+            model.dauxiliary = step * 256;
+            frame.raster->append(model, {model.auxiliary, model.dauxiliary});
+        };
+        face(0, 3, 180, 1);
+        face(0, 0, 120, 0);
+        face(0, 5, 240, 0);
+        face(1, 7, 410, 0);
+        face(2, 9, 256, 0);
+        gpu.render(frame);
+        const auto pixels = gpu.pixels();
+        require(pixels[0] == 3 && pixels[80 * frame.size.width] == 5 && pixels[1] == 16 && pixels[2] == 9,
+                "Crossed foliage, hidden scenery or a ground-level pad failed depth testing");
+    }
 }
 void test_effects(swiv3d::host::GlesRenderer& gpu) {
     using namespace swiv3d;
     fixture::Effects fixture;
+    fixture.effects.destroy({64 * 256, 0, 384 * 256}, 3);
+    for (int tick = 0; tick < 8; ++tick) {
+        fixture.effects.advance([](int, int) { return 0; });
+    }
     for (auto quality : {CombatEffectQuality::low, CombatEffectQuality::high}) {
         for (double interpolation : {0.0, 0.5, 1.0}) {
             fixture.view.quality = quality;
@@ -264,6 +362,42 @@ void compare_state(const swiv3d::MissionState& a, const swiv3d::MissionState& b)
     }
 }
 
+void test_widescreen_pickup(swiv3d::host::GlesRenderer& gpu, const swiv3d::detail::MissionSession& session) {
+    using namespace swiv3d;
+    MissionState state;
+    detail::cue_message(state, 100, 0, 0x1000);
+    // Sample the incoming pickup, then mirror its position to exercise both margins.
+    for (int tick = 0; tick < 24; ++tick) {
+        detail::advance_messages(state);
+    }
+    const auto palette = session.mission->resource(11003);
+    auto assets = std::make_shared<detail::RasterAssets>();
+    assets->level.resize(65536);
+    const auto size = render_size(RenderResolution::r1280x720);
+    const int margin = (size.width - artwork_width(size)) / 2;
+    for (int edge : {size.width - margin, 0}) {
+        MissionFrame software, commands;
+        software.size = commands.size = size;
+        software.pixels.resize(size.width * size.height);
+        commands.raster = std::make_shared<detail::RasterScene>(size, assets);
+        commands.raster->solid({0, 0, size.width, size.height}, 0);
+        for (auto* frame : {&software, &commands}) {
+            detail::draw_messages(*frame, state, session.frontend->state(), session.globals, palette);
+        }
+        bool visible = false;
+        for (int y = 0; y < size.height && !visible; ++y) {
+            const auto first = software.pixels.begin() + y * size.width + edge;
+            visible = std::any_of(first, first + margin, [](auto pixel) { return pixel != 0; });
+        }
+        require(visible, "Pickup message clipped at the 4:3 boundary in widescreen");
+        commands.raster->finish();
+        gpu.render(commands);
+        require(gpu.pixels() == software.pixels, "Widescreen pickup CPU/GLES mismatch");
+        auto& x = state.messages.front().position[0];
+        x = -x;
+    }
+}
+
 void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& game, const std::filesystem::path& startup,
                const std::filesystem::path& output) {
     using namespace swiv3d;
@@ -275,7 +409,8 @@ void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& gam
         fixture::tree_pack(output / "roundtrip-pack");
         external_pack = AssetPack::open(output / "roundtrip-pack");
     }
-    for (int level = 0; level < 17; ++level) {
+    const auto campaign = detail::inspect_game(game);
+    for (int level = 0; level < static_cast<int>(campaign.levels.size()); ++level) {
         auto fixture = detail::start_frontend(game);
         detail::complete_cutscene(fixture, detail::CutsceneEnd::skipped);
         fixture.movies = detail::MoviePlayback::skip;
@@ -302,7 +437,7 @@ void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& gam
         key(0x1c);
         key(0x01);
         select(9);
-        for (unsigned page = 0; page < 4; ++page) {
+        for (unsigned page = 0; page < campaign.levels.size(); ++page) {
             const auto rows = fixture.frontend->rows();
             if (std::any_of(rows.begin(), rows.end(),
                             [&](const auto& row) { return row.kind == 0 && row.value == level; })) {
@@ -316,6 +451,9 @@ void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& gam
         RenderTiming initial;
         initial.output = RenderOutput::feedback;
         detail::render_session(fixture, initial);
+        if (level == 0) {
+            test_widescreen_pickup(gpu, fixture);
+        }
         const auto filename = fixture.frontend->state().level_file;
         for (auto resolution : {RenderResolution::original, RenderResolution::r640x480}) {
             for (auto distance : {DrawDistance::original, DrawDistance::maximum}) {
@@ -437,7 +575,42 @@ void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& gam
             require(gpu.pixels() == software.pixels && gpu.depth() == software.depth,
                     "Widescreen CPU/GLES colour or depth mismatch");
         }
-        std::cout << filename << " twenty-four test-level colour/depth combinations exact\n";
+        for (auto filter : {TerrainFilter::bilinear, TerrainFilter::mipmapped}) {
+            RenderTiming filtered;
+            filtered.pass = RenderPass::preview;
+            filtered.depth = DepthOutput::world;
+            filtered.resolution = RenderResolution::r1280x720;
+            filtered.draw_distance = DrawDistance::maximum;
+            filtered.fog = DistanceFog::haze;
+            filtered.terrain_filter = filter;
+            filtered.scenery = SceneryQuality::high;
+            filtered.lighting = LightingQuality::high;
+            const auto software = detail::render_session(fixture, filtered);
+            filtered.output = RenderOutput::commands;
+            gpu.render(detail::render_session(fixture, filtered));
+            require(gpu.pixels() == software.pixels && gpu.depth() == software.depth,
+                    "Filtered terrain CPU/GLES mismatch");
+        }
+        const auto craft = fixture.mission->controls().craft;
+        if (craft == CraftKind::buggy || craft == CraftKind::ski) {
+            DeviceInput controls;
+            controls.joystick_connected = true;
+            controls.stick_layout = StickLayout::twin;
+            controls.ground = GroundControls::aim;
+            controls.joystick = {-128, 128, 128};
+            detail::advance_session(fixture, {}, controls);
+            fixture.mission->finish_event_loop();
+            detail::render_session(fixture, initial);
+            require(fixture.mission->controls().wheel_target < 0, "Independent aim turned the vehicle");
+            RenderTiming sight;
+            sight.pass = RenderPass::preview;
+            sight.resolution = RenderResolution::r1280x720;
+            const auto software = detail::render_session(fixture, sight);
+            sight.output = RenderOutput::commands;
+            gpu.render(detail::render_session(fixture, sight));
+            require(gpu.pixels() == software.pixels, "Ground aim HUD differs between software and GPU");
+        }
+        std::cout << filename << " twenty-six test-level colour/depth combinations exact\n";
     }
     for (bool demo : {true, false}) {
         auto reference = demo ? detail::start_frontend(game) : detail::start_mission(game, startup);
@@ -526,11 +699,10 @@ void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& gam
 int main(int argc, char** argv) {
     try {
         Context context;
-        swiv3d::host::GlesRenderer gpu(
-            [](const char* name) { return reinterpret_cast<void*>(eglGetProcAddress(name)); },
-            swiv3d::host::GlProfile::embedded);
+        swiv3d::host::GlesRenderer gpu(Context::resolve, Context::profile);
         std::cout << gpu.driver() << '\n';
         test_blending(gpu);
+        test_stream_reuse(gpu);
         test_alpha_boxes(gpu);
         test_fog(gpu);
         test_ground_sampling(gpu);
@@ -542,7 +714,7 @@ int main(int argc, char** argv) {
         } else {
             require(argc == 1, "Expected --resources GAME STARTUP [OUTPUT]");
         }
-        std::cout << "GLES indexed raster checks passed\n";
+        std::cout << "GPU indexed raster checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

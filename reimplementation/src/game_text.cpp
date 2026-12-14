@@ -11,6 +11,7 @@ using namespace combat_math;
 constexpr int message_capacity = 50;
 constexpr int held_lifetime = 1000;
 constexpr int glyph_record_bytes = 28;
+constexpr int message_width = static_cast<int>(image_width);
 using Polygon = std::array<std::int32_t, 20>;
 
 std::size_t lookup(const std::vector<std::uint8_t>& bytes, std::size_t table, std::uint32_t key) {
@@ -22,7 +23,7 @@ std::size_t lookup(const std::vector<std::uint8_t>& bytes, std::size_t table, st
     throw std::runtime_error("Missing game message string");
 }
 
-void fill(MissionFrame& frame, const Polygon& polygon, std::uint8_t colour) {
+void fill(MissionFrame& frame, const Polygon& polygon, std::uint8_t colour, int margin) {
     OverlaySurface surface(frame.pixels, frame.size, frame.raster.get());
     int first = 0, last = 0;
     for (int i = 1; i < 3; ++i) {
@@ -37,12 +38,12 @@ void fill(MissionFrame& frame, const Polygon& polygon, std::uint8_t colour) {
     int top = polygon[13 + first] * 256, bottom = top;
     int top_step = slope(first,third), bottom_step = slope(first,second);
     const int middle_step = slope(second,third);
-    for (int x = polygon[10 + first]; x <= std::min(polygon[10 + last],319); ++x) {
+    for (int x = polygon[10 + first]; x <= std::min(polygon[10 + last], message_width - 1 + margin); ++x) {
         top += top_step;
         bottom += bottom_step;
         if (x == polygon[10 + second]) { bottom_step = middle_step; }
         if (x == polygon[10 + third]) { top_step = -middle_step; }
-        if (x < 0) { continue; }
+        if (x < -margin) { continue; }
         const int y1 = shift(top,8), y2 = shift(bottom,8);
         if (y1 >= y2) { continue; }
         for (int y = std::max(y1,0); y <= std::min(y2,399); ++y) { surface.put(x, y, colour); }
@@ -102,11 +103,17 @@ void draw_messages(MissionFrame& frame, const MissionState& state, const Fronten
     const auto glyph = [&](unsigned char character) {
         return character == 127 ? 0U : character < 128 ? unsigned(character) : unsigned(character + character_page * 128);
     };
+    // Keep the original projection, but let centred artwork travel into the side margins.
+    const int art_width = artwork_width(frame.size);
+    const int side_pixels = (frame.size.width - art_width) / 2;
+    const int margin = (side_pixels * message_width + art_width - 1) / art_width;
+    // DOS rejected triangles wholly within the last column.
+    const int right = margin == 0 ? message_width - 2 : message_width - 1 + margin;
     std::list<Polygon> queue(2);
     queue.front()[0] = 9999999; queue.back()[0] = -9999999;
     auto cursor = queue.begin();
     const auto enqueue = [&](const Polygon& polygon) {
-        for (auto bound : {std::array<int,3>{10,0,-1},{10,318,1},{13,0,-1},{13,399,1}}) {
+        for (auto bound : {std::array<int,3>{10,-margin,-1},{10,right,1},{13,0,-1},{13,399,1}}) {
             const auto outside = [&](int vertex) {
                 return bound[2] < 0 ? polygon[bound[0] + vertex] < bound[1] : polygon[bound[0] + vertex] > bound[1];
             };
@@ -188,7 +195,7 @@ void draw_messages(MissionFrame& frame, const MissionState& state, const Fronten
     }
     for (auto it = std::next(queue.begin()); it != std::prev(queue.end()); ++it) {
         frame.polygons.push_back(*it);
-        fill(frame,*it,palette.at(palette_bytes + (*it)[17]));
+        fill(frame, *it, palette.at(palette_bytes + (*it)[17]), margin);
     }
 }
 }

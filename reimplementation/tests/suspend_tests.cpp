@@ -1,4 +1,5 @@
 #include "../src/suspend.hpp"
+#include "../src/replay.hpp"
 #include "../src/state_types.hpp"
 #include "../src/atomic_file.hpp"
 #include "../src/checkpoint.hpp"
@@ -33,7 +34,62 @@ template <class Operation> void rejects(Operation operation) {
     }
     require(rejected, "Invalid suspend operation succeeded");
 }
+void replay_test(const std::filesystem::path& game, const std::filesystem::path& startup,
+                 const std::filesystem::path& output) {
+    require(std::filesystem::create_directory(output), "Replay test output must be fresh");
+    auto session = start_mission(game, startup);
+    RenderTiming timing;
+    timing.counter_reset = FrameCounterReset::event_loop_end;
+    timing.output = RenderOutput::feedback;
+    timing.frames_per_second = mission_tick_rate;
+    render_session(session, timing);
+    ReplayBuffer clip;
+    clip.rendered(session, {}, mission_tick_rate);
+    const auto path = output / "last.osr";
+    const auto settings = output / "settings.ini";
+    rejects([&] { clip.save(session, path, settings); });
+    for (int tick = 0; tick < 2450; ++tick) {
+        KeyboardState keys{};
+        keys[0x39] = tick % 7 < 2;
+        DeviceInput pad;
+        pad.joystick_connected = true;
+        pad.stick_layout = StickLayout::twin;
+        pad.ground = GroundControls::aim;
+        pad.joystick = {0, 0, tick % 10 < 5 ? -45 : 45};
+        clip.input(keys, pad);
+        advance_session(session, keys, pad);
+        if (tick % 5 == 0) { continue; }
+        session.mission->finish_event_loop();
+        render_session(session, timing, keys);
+        clip.rendered(session, keys, mission_tick_rate);
+    }
+    rejects([&] { clip.save(session, settings, settings); });
+    clip.save(session, path, settings);
+    const auto ticks = play_replay(game, path);
+    require(ticks == 1250, "Replay rotation lost or duplicated input");
+    require(play_replay(game, path, {}, [](auto&, int) { return false; }) == 0, "Replay cancellation failed");
+    auto data = read(path);
+    data.back() ^= 1;
+    save_atomic_file(output / "corrupt.osr", data);
+    rejects([&] { play_replay(game, output / "corrupt.osr"); });
+}
+
 void basic() {
+    ReplayEvent sample;
+    sample.keys[0xcd] = sample.keys[0x39] = true;
+    sample.devices.joystick_connected = true;
+    sample.devices.stick_layout = StickLayout::twin;
+    sample.devices.ground = GroundControls::aim;
+    sample.devices.joystick = {-128, 0, 128};
+    std::vector<std::uint8_t> encoded;
+    StateArchive pack(encoded, StateMode::save);
+    pack(sample);
+    ReplayEvent decoded;
+    StateArchive unpack(encoded, StateMode::load);
+    unpack(decoded);
+    unpack.finish();
+    require(decoded.keys == sample.keys && decoded.devices.joystick == sample.devices.joystick &&
+            decoded.devices.ground == GroundControls::aim, "Replay input changed in storage");
     std::vector<std::uint8_t> bytes;
     std::int32_t signed_value = INT32_MIN;
     std::uint64_t unsigned_value = UINT64_MAX;
@@ -267,13 +323,37 @@ void save_fixture(const std::filesystem::path& game, const std::filesystem::path
     rejects([&] { load_suspend(wrong, directory / "mission.os3", {}, session.cd_cue); });
     require(read(directory / "mission.os3") == original, "Rejected load changed the valid suspend");
     outputs(session, directory / "reference");
+    if (scenario == 0) {
+        auto fresh = start_mission(game, startup);
+        require(can_restart_mission(session), "Live mission cannot restart");
+        RenderTiming preview;
+        preview.pass = RenderPass::preview;
+        const auto first = restart_mission(session, preview);
+        const auto fresh_frame = render_session(fresh);
+        const auto restarted = session.mission->state();
+        const auto expected = fresh.mission->state();
+        require(restarted.tick == expected.tick && restarted.weapons.progress == expected.weapons.progress &&
+                    restarted.player == expected.player &&
+                    std::equal(restarted.entities.begin(), restarted.entities.end(), expected.entities.begin(),
+                               expected.entities.end(), [](const auto& a, const auto& b) {
+                                   return a.slot == b.slot && a.words == b.words;
+                               }) &&
+                    !session.previous_state && session.previous_keys == KeyboardState{},
+                "Restart changed mission entry state or retained old input");
+        require(first.pixels == fresh_frame.pixels &&
+                    render_session(session, preview).pixels == render_session(fresh, preview).pixels,
+                "Restart did not initialize the camera and entry frame");
+        require(read(directory / "mission.os3") == original, "Restart touched the suspend file");
+    }
 }
 }
 
 int main(int argc, char** argv) {
     try {
         basic();
-        if (argc == 4 && std::string(argv[1]) == "--station-game") {
+        if (argc == 5 && std::string(argv[1]) == "--replay") {
+            replay_test(argv[2], argv[3], argv[4]);
+        } else if (argc == 4 && std::string(argv[1]) == "--station-game") {
             station_game(argv[2], argv[3]);
         } else if (argc == 6 && std::string(argv[1]) == "--save-fixture") {
             save_fixture(argv[2], argv[3], argv[4], std::stoi(argv[5]));
