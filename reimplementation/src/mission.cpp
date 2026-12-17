@@ -7,6 +7,7 @@
 #include "mission_render.hpp"
 #include "motion.hpp"
 #include "hud.hpp"
+#include "repair_guide.hpp"
 #include "flight.hpp"
 #include "combat.hpp"
 #include "combat_math.hpp"
@@ -102,7 +103,7 @@ public:
     FrontendState request() const {
         return request_;
     }
-    void checkpoint(detail::StateArchive& archive, const Archive& globals) {
+    void checkpoint(detail::StateArchive& archive, const Archive& globals, ArcadeFormat format) {
         archive(request_, state_, initial_state_, camera_, previous_camera_, presented_hits_, debug_markers_,
                 mission_menu_yaw_, outcome_tick_, results_active_, frame_counter_reset_pending_, menu_phase_,
                 pilot_menu_yaw_, controller_menu_yaw_, main_menu_yaw_, level_menu_yaw_, submenu_yaw_);
@@ -127,6 +128,7 @@ public:
         bool combat = combat_ != nullptr;
         archive(combat);
         if (archive.loading()) {
+            repairs_ = {};
             detail::validate_suspended_mission(state_);
             detail::validate_suspended_mission(initial_state_);
             entity_indices_.clear();
@@ -141,9 +143,27 @@ public:
         if (combat) {
             combat_->checkpoint(archive);
         }
+        if (state_.rules == RuleSet::arcade) {
+            auto& run = state_.arcade;
+            archive(run.chain, run.remaining, run.credits);
+            detail::StateArchive::require(run.chain >= 0 && run.chain <= ArcadeState::maximum_chain && run.remaining >= 0 &&
+                run.remaining <= ArcadeState::window && run.credits >= 0 && run.credits < ArcadeState::drop_interval,
+                "Invalid Arcade streak");
+            if (format >= ArcadeFormat::turret) {
+                auto& lock = run.turret;
+                archive(lock.target, lock.remaining, lock.bearing);
+                detail::StateArchive::require((lock.target == no_entity || entity_indices_.count(lock.target)) &&
+                    lock.remaining >= 0 && lock.remaining <= TurretState::grace_ticks &&
+                    lock.bearing >= -256 && lock.bearing <= 256, "Invalid Arcade turret state");
+            }
+        }
+        if (format >= ArcadeFormat::orbit) { archive(state_.orbit); }
+        if (format >= ArcadeFormat::steering) { archive(state_.steering); }
+        if (format >= ArcadeFormat::helicopter) { archive(state_.camera_flight); }
     }
-    Impl(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals)
+    Impl(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals, RuleSet rules)
         : request_(request) {
+        state_.rules = rules;
         state_.score = i32(profile(), 40);
         state_.display_score = state_.score;
         state_.game_counter = request.game_counter;
@@ -382,7 +402,13 @@ public:
         for (std::size_t i = 0; i < devices.mouse_buttons.size(); ++i) { keys[0x90 + i] = keys[0x90 + i] || devices.mouse_buttons[i]; }
         for (std::size_t i = 0; i < devices.joystick_buttons.size(); ++i) { keys[0x93 + i] = keys[0x93 + i] || (devices.joystick_connected && devices.joystick_buttons[i]); }
         const bool mouse = state_.flight.controller == ControllerKind::mouse;
-        const auto layout = devices.joystick_connected && (!mouse || devices.joystick != std::array<int, 3>{})
+        const bool turret_input = detail::ground_camera(state_.flight.craft, devices.turret.scope) &&
+                                  (devices.ground == GroundControls::camera || devices.ground == GroundControls::vehicle ||
+                                   (state_.rules == RuleSet::arcade && devices.ground == GroundControls::drive &&
+                                    (devices.turret.forward || devices.turret.reset)));
+        const bool camera_flight = detail::flight_camera(state_.flight.craft, devices.turret);
+        const auto layout = devices.joystick_connected &&
+                            (!mouse || devices.joystick != std::array<int, 3>{} || turret_input || camera_flight)
                                 ? devices.stick_layout : StickLayout::pilot;
         state_.flight.axes = mouse && layout == StickLayout::pilot ? devices.mouse :
             devices.joystick_connected ? devices.joystick : std::array<int, 3>{};
@@ -396,7 +422,13 @@ public:
         lighting_.advance();
         effects_.advance([this](int x, int z) { return height(x, z); });
         const auto ground = layout == StickLayout::twin ? devices.ground : GroundControls::classic;
-        combat_->advance(keys, layout, ground);
+        std::optional<int> chase_yaw;
+        if (ground == GroundControls::camera && detail::ground_camera(state_.flight.craft, devices.turret.scope) &&
+            camera_.followed == state_.player) {
+            const auto dx = camera_.target[0] - camera_.position[0], dz = camera_.target[2] - camera_.position[2];
+            chase_yaw = static_cast<int>(std::lround(std::atan2(dx, dz) * 256 / detail::combat_math::pi));
+        }
+        combat_->advance(keys, layout, ground, devices.turret, chase_yaw);
         ground_aim_ = detail::ground_aim(state_.flight, ground);
         detail::advance_messages(state_);
         if (state_.camera_jump) { camera_ = {}; previous_camera_ = {}; state_.camera_jump = false; }
@@ -539,8 +571,15 @@ public:
             }
             if (timing.output == RenderOutput::feedback) { frame.objective_heading = detail::hud_objective_heading(*state); }
             else {
+                std::optional<detail::RepairGuide> guide;
+                if (timing.presentation.repair_guide && timing.overlays == OverlayMode::mission) {
+                    const auto& visual_player = state->entities.at(entity_indices_.at(state->player));
+                    guide = repairs_.locate(*state, visual_player, bytes_.data() + member(100).offset,
+                                            bytes_.data() + member(102).offset);
+                }
                 detail::draw_initial_hud(frame, globals, request_, *state, resource(103), resource(108),
-                                         resource(11003), map_markers, timing.presentation, ground_aim_);
+                                         resource(11003), map_markers, timing.presentation, ground_aim_,
+                                         guide ? &*guide : nullptr);
             }
             if (commit) { state_.objective_heading = frame.objective_heading; }
         }
@@ -578,6 +617,7 @@ public:
 
 private:
     void reset_scene() {
+        repairs_ = {};
         const auto clock = state_.landscape_clock;
         const auto game_counter = state_.game_counter;
         const auto weapon_progress = state_.weapons.progress;
@@ -658,6 +698,7 @@ private:
                 if (bytes_[tmap + map_index(x, z)] == 0) { return; }
             }
         }
+        repairs_ = {};
         auto cursor = size * 1024 + (((asr(w[9], 12) & 3) * 4 + (asr(w[7], 12) & 3)) * 64);
         for (int z = map_z - 1; z < map_z + 3; ++z) {
             for (int x = map_x - 1; x < map_x + 3; ++x) {
@@ -1242,6 +1283,7 @@ private:
     detail::CombatEffects effects_;
     detail::CombatLighting lighting_;
     detail::Camera camera_, previous_camera_;
+    detail::RepairNavigator repairs_;
     std::shared_ptr<const detail::RasterAssets> raster_assets_;
     std::shared_ptr<detail::RasterScene> previous_scene_;
     std::shared_ptr<const detail::RasterAssets> pack_assets_, pack_base_;
@@ -1260,8 +1302,8 @@ private:
     std::vector<std::uint8_t> damage_;
 };
 
-Mission::Mission(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals)
-    : impl_(std::make_unique<Impl>(level, request, configuration, globals)) {}
+Mission::Mission(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals, RuleSet rules)
+    : impl_(std::make_unique<Impl>(level, request, configuration, globals, rules)) {}
 Mission::~Mission() = default;
 void Mission::lighting_checkpoint(detail::StateArchive& archive) {
     impl_->lighting_checkpoint(archive);
@@ -1273,8 +1315,8 @@ void Mission::destruction_checkpoint(detail::StateArchive& archive) {
 void Mission::effects_checkpoint(detail::StateArchive& archive) {
     impl_->effects_checkpoint(archive);
 }
-void Mission::checkpoint(detail::StateArchive& archive, const Archive& globals) {
-    impl_->checkpoint(archive, globals);
+void Mission::checkpoint(detail::StateArchive& archive, const Archive& globals, ArcadeFormat format) {
+    impl_->checkpoint(archive, globals, format);
 }
 FrontendState Mission::request() const {
     return impl_->request();
@@ -1313,6 +1355,7 @@ const char* behavior_name(Behavior behavior) {
     case Behavior::tank: return "OBJECT_tank1";
     case Behavior::tank_top: return "OBJECT_tank1_top";
     case Behavior::aircraft: return "OBJECT_air1";
+    case Behavior::arcade_repair: return "Arcade repair";
     case Behavior::pickup: return "OBJECT_pickup_std";
     case Behavior::bullet: return "OBJECT_RocketT";
     case Behavior::enemy_bullet: return "OBJECT_Rocket1";

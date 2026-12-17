@@ -234,6 +234,12 @@ std::filesystem::path CampaignFiles::save_directory(const std::filesystem::path&
     return id == original_campaign ? base : base / "campaigns" / id;
 }
 
+std::string CampaignFiles::title() const {
+    if (id == original_campaign) { return "Original"; }
+    if (id == assault_campaign) { return "Assault (exp.)"; }
+    return "Custom";
+}
+
 std::string CampaignFiles::report() const {
     std::ostringstream output;
     output << (id == original_campaign ? "Original DOS data" : id == assault_campaign ? "SWIV 3D Assault" : "Unverified data set") << "  " << id

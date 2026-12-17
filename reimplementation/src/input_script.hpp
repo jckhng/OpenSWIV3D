@@ -27,15 +27,19 @@ struct FlightSegment {
 
 std::vector<FlightSegment> read_flight(std::istream& input);
 
+class DiscFingerprint;
+
 struct MissionSession {
     explicit MissionSession(Archive resources) : globals(std::move(resources)) {}
 
     Archive globals;
+    RuleSet rules = RuleSet::original;
     std::unique_ptr<Mission> mission;
     std::unique_ptr<Frontend> frontend;
     std::filesystem::path game, profile;
     KeyboardState previous_keys{};
     std::unique_ptr<Audio> audio;
+    std::shared_ptr<const DiscFingerprint> disc;
     unsigned cd_timer = 0;
     MoviePlayback movies = MoviePlayback::skip;
     std::unique_ptr<Cutscene> cutscene;
@@ -57,8 +61,12 @@ struct MissionSession {
 };
 
 MissionSession start_mission(const std::filesystem::path& game, const std::filesystem::path& input,
-                             const std::filesystem::path& profile = {}, MoviePlayback movies = MoviePlayback::skip);
+                             const std::filesystem::path& profile = {}, MoviePlayback movies = MoviePlayback::skip,
+                             RuleSet rules = RuleSet::original);
 MissionSession start_frontend(const std::filesystem::path& game, const std::filesystem::path& profile = {});
+MissionSession start_lobby(const std::filesystem::path& game, const std::filesystem::path& profile);
+MissionSession start_practice(const std::filesystem::path& game, unsigned level, RuleSet rules, std::optional<unsigned> language = {});
+void launch_campaign(MissionSession& session, unsigned pilot, std::optional<unsigned> language = {});
 void complete_cutscene(MissionSession& session, CutsceneEnd end);
 void begin_results(MissionSession& session);
 void finish_mission(MissionSession& session);

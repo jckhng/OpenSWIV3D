@@ -13,8 +13,15 @@ constexpr int volume_step = 10;
 constexpr int presentation_step = 25;
 constexpr std::size_t accessibility_row_count = 6;
 constexpr int deadzone_step = maximum_stick / 20;
-constexpr std::size_t layout_row = 5, ground_row = layout_row + 1, controller_setting_count = ground_row + 1;
-constexpr std::array ground_labels{"Classic", "Drive", "Drive + aim"};
+constexpr std::size_t first_inversion_row = 2;
+constexpr std::array inversion_flags{&ControllerOptions::invert_x, &ControllerOptions::invert_y,
+                                     &ControllerOptions::invert_right_x, &ControllerOptions::invert_right_y};
+constexpr std::size_t layout_row = first_inversion_row + inversion_flags.size();
+constexpr std::size_t ground_row = layout_row + 1, helicopter_row = ground_row + 1;
+constexpr std::size_t controller_setting_count = helicopter_row + 1;
+constexpr std::array gameplay_labels{"Classic", "Modern", "Arcade"};
+constexpr std::array replay_labels{"Last clip", "Mission", "Auto full"};
+constexpr std::array ground_labels{"Classic", "Drive", "Drive + aim", "Vehicle", "Camera"};
 constexpr std::size_t controller_reset_row = controller_setting_count + pad_action_count;
 constexpr std::size_t controller_row_count = controller_reset_row + 2;
 constexpr int font_resource = 507, widths_resource = 508;
@@ -44,7 +51,7 @@ constexpr std::array<GraphicsPreset, 4> presets{{
      DistanceFog::on, CombatEffectQuality::low, LightingQuality::low, SceneryQuality::low},
     {"Enhanced Plus", RenderResolution::r1280x720, MotionMode::smooth, DrawDistance::maximum,
      DistanceFog::haze, CombatEffectQuality::high, LightingQuality::high, SceneryQuality::high, TerrainFilter::mipmapped},
-    {"H700", RenderResolution::r640x480, MotionMode::smooth}
+    {"Handheld", RenderResolution::r640x480, MotionMode::smooth}
 }};
 
 int preset(const NativeOptions& options) {
@@ -67,6 +74,39 @@ const char* mix_name(const detail::OutputLevels& levels) {
         }
     }
     return "Custom";
+}
+
+void backdrop(MissionFrame& target, const MissionFrame& scene) {
+    if (scene.pixels.size() != image_width * image_height) { return; }
+    // The first 64 indices hold the UI. Grade the scene in three muted colour ramps.
+    constexpr int levels = 64;
+    for (int i = 0; i < levels; ++i) {
+        const auto tint = [&](int ramp, int r, int g, int b) {
+            const auto index = (ramp * levels + i) * 3;
+            target.palette[index] = r * i / levels;
+            target.palette[index + 1] = 3 + g * i / levels;
+            target.palette[index + 2] = 6 + b * i / levels;
+        };
+        tint(1, 23, 39, 49);
+        tint(2, 21, 40, 33);
+        tint(3, 42, 34, 25);
+    }
+    std::array<unsigned, 256> shades{};
+    for (unsigned i = 0; i < shades.size(); ++i) {
+        const int r = scene.palette[i * 3], g = scene.palette[i * 3 + 1], b = scene.palette[i * 3 + 2];
+        const auto ramp = r > b + 4 && r > g ? 3 : g > b + 3 ? 2 : 1;
+        shades[i] = ramp * levels + std::min(levels - 1, (r * 2 + g * 3 + b) / 6);
+    }
+    for (unsigned y = 0; y < image_height; ++y) {
+        for (unsigned x = 0; x < image_width; ++x) {
+            const auto i = y * image_width + x;
+            if (target.pixels[i] != 6) { continue; }
+            auto shade = shades[scene.pixels[i]];
+            const bool panel = x >= 16 && x < image_width - 16 && y > 63 && y < 329;
+            if (panel) { shade -= (shade % levels) / 3; }
+            target.pixels[i] = static_cast<std::uint8_t>(shade);
+        }
+    }
 }
 
 void thumbnail(MissionFrame& target, const MissionFrame& saved, int top) {
@@ -106,6 +146,13 @@ bool volume(int& value, int direction) {
     return changed;
 }
 
+std::size_t language_row(const SessionActions& actions, const NativeOptions& options) {
+    for (std::size_t index = 0; index < actions.languages.size(); ++index) {
+        if (actions.languages[index].id == options.game_language) { return index + 1; }
+    }
+    return 0;
+}
+
 int cycle(int value, int count, int direction) {
     return (value + count + direction) % count;
 }
@@ -113,14 +160,17 @@ int cycle(int value, int count, int direction) {
 
 void NativeMenu::open(SessionActions actions) {
     map_.reset();
-    actions_ = actions;
+    actions_ = std::move(actions);
+    parents_.clear();
+    sound_ = 0;
+    choice_ = 0;
     slot_ = 0;
     preview_requested_ = false;
     pending_ = NativeMenuChange::none;
     preview_ = {};
     active_ = true;
     notice_.clear();
-    page_ = actions.restart ? Page::pause : Page::display;
+    page_ = actions_.home ? Page::home : actions_.restart ? Page::pause : Page::display;
     selection_ = 0;
     block_buttons_ = true;
     previous_.fill(false);
@@ -133,9 +183,8 @@ void NativeMenu::select_slot(std::size_t slot) {
 }
 
 void NativeMenu::show_slots(NativeMenuChange initial) {
-    parent_ = page_;
-    page_ = Page::session;
-    selection_ = initial == NativeMenuChange::suspend ? 1 : initial == NativeMenuChange::resume ? 2 : 0;
+    enter(Page::session);
+    selection_ = initial == NativeMenuChange::suspend ? 3 : initial == NativeMenuChange::resume ? 2 : 0;
     select_slot(slot_);
 }
 
@@ -146,7 +195,7 @@ void NativeMenu::preview(std::string caption, MissionFrame frame) {
 
 void NativeMenu::show_map(TacticalMap map) {
     map_ = std::move(map);
-    page_ = Page::map;
+    enter(Page::map);
     zoom_ = 1;
 }
 
@@ -164,38 +213,56 @@ void NativeMenu::filter_devices(DeviceInput& devices) {
     block_buttons_ =
         std::any_of(devices.joystick_buttons.begin(), devices.joystick_buttons.end(), [](bool held) { return held; }) ||
         std::any_of(devices.mouse_buttons.begin(), devices.mouse_buttons.end(), [](bool held) { return held; });
+    devices.turret.reset = false;
     devices.joystick_buttons.fill(false);
     devices.mouse_buttons.fill(false);
 }
 
+void NativeMenu::enter(Page page) {
+    parents_.emplace_back(page_, selection_);
+    page_ = page;
+    selection_ = 0;
+}
+
+void NativeMenu::saved() {
+    actions_.occupied.at(slot_) = true;
+    select_slot(slot_);
+    notice("Mission saved");
+}
+
 NativeMenuChange NativeMenu::back() {
-    if (page_ == Page::map) {
-        map_.reset();
-        page_ = Page::pause;
-        selection_ = 5;
-    } else if (page_ == Page::confirm) {
-        page_ = pending_ == NativeMenuChange::restart ? Page::pause : Page::session;
-        selection_ = pending_ == NativeMenuChange::suspend ? 1 : 2;
-        pending_ = NativeMenuChange::none;
-    } else if (page_ == Page::session) {
-        page_ = parent_;
-        selection_ = parent_ == Page::pause ? 1 : static_cast<std::size_t>(Row::session);
-    } else if (page_ == Page::controller || page_ == Page::accessibility) {
-        selection_ = static_cast<std::size_t>(page_ == Page::controller ? Row::controller : Row::accessibility);
-        page_ = Page::display;
-    } else if (page_ == Page::display && actions_.restart) {
-        page_ = Page::pause;
-        selection_ = 0;
-    } else {
-        close();
-        return NativeMenuChange::closed;
+    if (page_ == Page::map) { map_.reset(); }
+    if (page_ == Page::session) { preview_requested_ = false; }
+    pending_ = NativeMenuChange::none;
+    if (!parents_.empty()) {
+        page_ = parents_.back().first;
+        selection_ = parents_.back().second;
+        parents_.pop_back();
+        return NativeMenuChange::none;
     }
-    return NativeMenuChange::none;
+    if (page_ == Page::home) { return confirm(NativeMenuChange::quit); }
+    close();
+    return NativeMenuChange::closed;
+}
+
+NativeMenuChange NativeMenu::change_mode(int direction, NativeOptions& options) {
+    const auto next = static_cast<GameplayMode>(
+        cycle(static_cast<int>(options.gameplay), gameplay_labels.size(), direction ? direction : 1));
+    if (next == GameplayMode::arcade || options.gameplay == GameplayMode::arcade) {
+        if (!actions_.switch_campaign) {
+            notice("Switch Arcade at main menu");
+            return NativeMenuChange::none;
+        }
+        pending_mode_ = next;
+        return confirm(NativeMenuChange::switch_campaign);
+    }
+    set_gameplay(options, next);
+    return NativeMenuChange::settings;
 }
 
 NativeMenuChange NativeMenu::confirm(NativeMenuChange action) {
     pending_ = action;
-    page_ = Page::confirm;
+    enter(Page::confirm);
     selection_ = 1; // Cancel is the default.
     return NativeMenuChange::none;
 }
@@ -213,6 +280,7 @@ NativeMenuChange NativeMenu::update(const KeyboardState& keys, NativeOptions& op
     const int direction = pressed(0xcb) ? -1 : pressed(0xcd) ? 1 : 0;
     previous_ = keys;
     if (cancel || accept || move != 0 || direction != 0) {
+        sound_ = cancel || accept ? menu_action_sound : move ? menu_move_sound : menu_slider_sound;
         notice_.clear();
     }
     if (page_ == Page::map) {
@@ -227,43 +295,114 @@ NativeMenuChange NativeMenu::update(const KeyboardState& keys, NativeOptions& op
         }
         return NativeMenuChange::none;
     }
-    if (cancel || (accept && selection_ == count() - 1)) {
+    if (cancel || (accept && page_ != Page::pause && page_ != Page::home && selection_ == count() - 1)) {
         return back();
     }
     selection_ = static_cast<std::size_t>(cycle(static_cast<int>(selection_), static_cast<int>(count()), move));
     if (page_ == Page::confirm) {
         if (accept) {
             const auto action = pending_;
+            if (action == NativeMenuChange::switch_campaign) { set_gameplay(options, pending_mode_); }
             back();
             return action;
         }
         return NativeMenuChange::none;
     }
-    if (page_ == Page::pause) {
-        if (accept && selection_ == 0) {
-            page_ = Page::display;
-        } else if (accept && selection_ == 1) {
-            show_slots();
-        } else if (accept && selection_ == 2) {
-            return confirm(NativeMenuChange::restart);
-        } else if (accept && selection_ == 3) {
-            return NativeMenuChange::save_replay;
-        } else if (accept && selection_ == 4) {
-            return NativeMenuChange::watch_replay;
-        } else if (accept && selection_ == 5) {
-            return NativeMenuChange::map;
+    using Change = NativeMenuChange;
+    if (page_ == Page::home) {
+        if (selection_ == 3 && (direction || accept)) { return change_mode(direction, options); }
+        if (selection_ == 4 && (direction || accept)) {
+            if (actions_.alternate.empty()) { notice("No second campaign configured"); return Change::none; }
+            return Change::edition;
         }
-        return NativeMenuChange::none;
+        if (!accept) { return Change::none; }
+        switch (selection_) {
+        case 0: enter(Page::pilots); break;
+        case 1: return Change::new_campaign;
+        case 2: enter(Page::practice); break;
+        case 5: return Change::pilots;
+        case 6: enter(Page::settings); break;
+        case 7: enter(Page::library); break;
+        case 8: return confirm(Change::quit);
+        }
+        return Change::none;
+    }
+    if (page_ == Page::practice || page_ == Page::pilots || page_ == Page::library) {
+        if (!accept) { return Change::none; }
+        if (page_ == Page::pilots && selection_ == actions_.pilots.size()) {
+            show_slots();
+            return Change::none;
+        }
+        const auto& choices = page_ == Page::practice ? actions_.vehicles :
+                              page_ == Page::library ? actions_.recordings : actions_.pilots;
+        choice_ = choices.at(selection_).id;
+        return page_ == Page::practice ? Change::practice :
+               page_ == Page::library ? Change::replay_file : Change::continue_campaign;
+    }
+    if (page_ == Page::settings && selection_ == count() - 2 && (accept || direction)) {
+        const auto row = cycle(static_cast<int>(language_row(actions_, options)),
+                               static_cast<int>(actions_.languages.size()) + 1, direction ? direction : 1);
+        if (row == 0) { options.game_language.reset(); }
+        else { options.game_language = actions_.languages.at(row - 1).id; }
+        return Change::settings;
+    }
+    if (page_ == Page::pause || page_ == Page::settings) {
+        if (!accept) { return Change::none; }
+        constexpr std::array categories{Page::controller, Page::graphics, Page::audio, Page::gameplay, Page::accessibility};
+        if (page_ == Page::settings) {
+            enter(categories.at(selection_));
+            return Change::none;
+        }
+        switch (selection_) {
+        case 0: return back();
+        case 1: return confirm(Change::restart);
+        case 2: return Change::map;
+        case 3:
+            if (actions_.practice) { notice("Saving disabled in practice"); }
+            else { show_slots(); }
+            break;
+        case 9: enter(Page::replays); break;
+        case 10: return confirm(Change::home);
+        case 11: return confirm(Change::quit);
+        default: enter(categories.at(selection_ - 4)); break;
+        }
+        return Change::none;
+    }
+    if (direction && page_ != Page::display && selection_ == count() - 1) {
+        return Change::none;
+    }
+    if (page_ == Page::replays) {
+        if (direction != 0) {
+            options.replay_length = static_cast<ReplayLength>(
+                cycle(static_cast<int>(options.replay_length), replay_labels.size(), direction));
+            return Change::settings;
+        }
+        if (accept) { return selection_ == 0 ? Change::save_replay : Change::watch_replay; }
+        return Change::none;
     }
     if (page_ == Page::session) {
         if (selection_ == 0 && (accept || direction != 0)) {
-            select_slot(cycle(static_cast<int>(slot_), suspend_slot_count, direction == 0 ? 1 : direction));
-        } else if (accept && selection_ == 1 && actions_.suspend) {
-            return actions_.occupied[slot_] ? confirm(NativeMenuChange::suspend) : NativeMenuChange::suspend;
+            const int count = suspend_slot_count + (options.gameplay == GameplayMode::arcade ? 1 : 0);
+            select_slot(cycle(static_cast<int>(slot_), count, direction == 0 ? 1 : direction));
+        } else if (accept && (selection_ == 1 || selection_ == 3) && actions_.suspend && slot_ != checkpoint_slot) {
+            const auto action = selection_ == 1 ? Change::save : Change::suspend;
+            return actions_.occupied[slot_] ? confirm(action) : action;
         } else if (accept && selection_ == 2 && actions_.occupied[slot_]) {
             return actions_.suspend ? confirm(NativeMenuChange::resume) : NativeMenuChange::resume;
         }
         return NativeMenuChange::none;
+    }
+    if (page_ == Page::gameplay && (direction || accept)) {
+        if (selection_ == 0) {
+            return change_mode(direction, options);
+        } else {
+            if (options.gameplay == GameplayMode::classic) { options.gameplay = GameplayMode::modern; }
+            auto& hud = options.presentation;
+            std::array<bool*, 3> flags{&hud.repair_guide, &hud.pickup_markers, &hud.objective_guide};
+            auto& flag = *flags.at(selection_ - 1);
+            flag = !flag;
+        }
+        return NativeMenuChange::settings;
     }
     if ((direction != 0 || accept) && adjust(direction == 0 ? 1 : direction, options)) {
         return NativeMenuChange::settings;
@@ -275,12 +414,16 @@ std::size_t NativeMenu::count() const {
     if (page_ == Page::confirm) {
         return 2;
     }
-    if (page_ == Page::pause) {
-        return 7;
-    }
-    if (page_ == Page::session) {
-        return 4;
-    }
+    if (page_ == Page::pause) { return 12; }
+    if (page_ == Page::home) { return 9; }
+    if (page_ == Page::settings) { return 7; }
+    if (page_ == Page::practice) { return actions_.vehicles.size() + 1; }
+    if (page_ == Page::pilots) { return actions_.pilots.size() + 2; }
+    if (page_ == Page::library) { return actions_.recordings.size() + 1; }
+    if (page_ == Page::graphics) { return 12; }
+    if (page_ == Page::audio || page_ == Page::session) { return 5; }
+    if (page_ == Page::replays) { return 3; }
+    if (page_ == Page::gameplay) { return 5; }
     return page_ == Page::display      ? row_count
            : page_ == Page::controller ? controller_row_count
                                        : accessibility_row_count;
@@ -288,7 +431,7 @@ std::size_t NativeMenu::count() const {
 
 bool NativeMenu::adjust_controller(int direction, NativeOptions& options) {
     auto& controls = options.controller;
-    if (selection_ < 2) {
+    if (selection_ < first_inversion_row) {
         auto& value = selection_ == 0 ? controls.left_deadzone : controls.right_deadzone;
         const auto next = std::clamp(value + direction * deadzone_step, 0, maximum_deadzone);
         const bool changed = next != value;
@@ -299,19 +442,28 @@ bool NativeMenu::adjust_controller(int direction, NativeOptions& options) {
         set_stick_layout(controls, controls.layout == StickLayout::twin ? StickLayout::pilot : StickLayout::twin);
         return true;
     }
+    if (selection_ == helicopter_row) {
+        if (options.gameplay == GameplayMode::classic || controls.layout != StickLayout::twin) {
+            notice_ = options.gameplay == GameplayMode::classic ? "Select Modern or Arcade" : "Select Twin stick first";
+            return false;
+        }
+        controls.helicopter = controls.helicopter == HelicopterControls::standard
+                                  ? HelicopterControls::camera : HelicopterControls::standard;
+        return true;
+    }
     if (selection_ == ground_row) {
         if (controls.layout != StickLayout::twin) {
             notice_ = "Select Twin stick first";
             return false;
         }
-        controls.ground = static_cast<GroundControls>(
-            cycle(static_cast<int>(controls.ground), static_cast<int>(ground_labels.size()), direction));
+        const bool classic = options.gameplay == GameplayMode::classic;
+        const auto current = classic ? ground_controls(options) : controls.ground;
+        const auto limit = classic ? GroundControls::vehicle : GroundControls::camera;
+        controls.ground = static_cast<GroundControls>(cycle(static_cast<int>(current), static_cast<int>(limit), direction));
         return true;
     }
     if (selection_ < layout_row) {
-        auto& value = selection_ == 2   ? controls.invert_x
-                      : selection_ == 3 ? controls.invert_y
-                                        : controls.invert_right_x;
+        auto& value = controls.*inversion_flags[selection_ - first_inversion_row];
         value = !value;
         return true;
     }
@@ -331,7 +483,8 @@ bool NativeMenu::adjust_controller(int direction, NativeOptions& options) {
 bool NativeMenu::adjust_accessibility(int direction, NativeOptions& options) {
     auto& settings = options.presentation;
     if (selection_ == accessibility_row_count - 2) {
-        settings = {};
+        settings.hud_scale = settings.text_scale = full_presentation_intensity;
+        settings.camera_motion = settings.flashes = full_presentation_intensity;
         return true;
     }
     std::array<int*, 4> values{
@@ -349,6 +502,20 @@ bool NativeMenu::adjust_accessibility(int direction, NativeOptions& options) {
     return changed;
 }
 
+NativeMenu::Row NativeMenu::display_row(std::size_t index) const {
+    if (page_ == Page::audio) {
+        constexpr std::array rows{Row::mix, Row::master, Row::music, Row::effects, Row::back};
+        return rows.at(index);
+    }
+    if (page_ == Page::graphics) {
+        constexpr std::array rows{Row::preset, Row::fullscreen, Row::scaling, Row::motion, Row::resolution,
+                                  Row::distance, Row::fog, Row::combat_effects, Row::lighting, Row::scenery,
+                                  Row::terrain_filter, Row::back};
+        return rows.at(index);
+    }
+    return static_cast<Row>(index);
+}
+
 bool NativeMenu::adjust(int direction, NativeOptions& options) {
     if (page_ == Page::accessibility) {
         return adjust_accessibility(direction, options);
@@ -356,7 +523,7 @@ bool NativeMenu::adjust(int direction, NativeOptions& options) {
     if (page_ == Page::controller) {
         return adjust_controller(direction, options);
     }
-    switch (static_cast<Row>(selection_)) {
+    switch (display_row(selection_)) {
     case Row::preset: {
         const int current = preset(options);
         const auto& selected = presets[cycle(std::max(current, 0), presets.size(), direction)];
@@ -370,6 +537,9 @@ bool NativeMenu::adjust(int direction, NativeOptions& options) {
         options.terrain_filter = selected.filter;
         return true;
     }
+    case Row::gameplay:
+        enter(Page::gameplay);
+        return false;
     case Row::mix: {
         auto& audio = options.audio;
         const bool original = audio.effects == detail::full_output_volume && audio.music == detail::full_output_volume;
@@ -422,19 +592,17 @@ bool NativeMenu::adjust(int direction, NativeOptions& options) {
         show_slots();
         return false;
     case Row::accessibility:
-        page_ = Page::accessibility;
-        selection_ = 0;
+        enter(Page::accessibility);
         return false;
     case Row::controller:
-        page_ = Page::controller;
-        selection_ = 0;
+        enter(Page::controller);
         return false;
     default:
         return false;
     }
 }
 
-MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& options) {
+MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& options, const MissionFrame* background) {
     validate_native_options(options);
     if (font_.empty()) {
         auto font = globals.load(font_resource);
@@ -458,6 +626,10 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
         frame.palette[level * 3 + 1] = level;
         frame.palette[level * 3 + 2] = std::min(63, level + 6);
     }
+    constexpr int accent = 20;
+    frame.palette[accent * 3] = 63;
+    frame.palette[accent * 3 + 1] = 44;
+    frame.palette[accent * 3 + 2] = 11;
     const auto rule = [&](int y) {
         std::fill_n(frame.pixels.begin() + y * image_width + 16, image_width - 32, std::uint8_t{116});
     };
@@ -506,14 +678,15 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
     }
     const int selected = preset(options);
     std::vector<std::pair<std::string, std::string>> rows;
-    if (page_ == Page::display) {
+    if (page_ == Page::display || page_ == Page::graphics || page_ == Page::audio) {
         const std::array<const char*, row_count> labels{
-            "Graphics", "Audio mix", "Master volume", "Music volume", "Effects volume", "Fullscreen",
+            "Graphics", "Gameplay", "Audio mix", "Master volume", "Music volume", "Effects volume", "Fullscreen",
             "Scaling",        "Motion",        "Resolution",   "Draw distance",  "Distance fog",
             "Combat effects", "Lighting",      "Scenery",      "Terrain filter", "Controller",     "Accessibility",
             "Session",        "Back"};
         const std::array<std::string, row_count> values{
-            {selected < 0 ? "Custom" : presets[selected].name, mix_name(options.audio),
+            {selected < 0 ? "Custom" : presets[selected].name,
+             gameplay_labels.at(static_cast<std::size_t>(options.gameplay)), mix_name(options.audio),
              std::to_string(options.audio.master) + "%",
              std::to_string(options.audio.music) + "%", std::to_string(options.audio.effects) + "%",
              options.mode == WindowMode::borderless ? "On" : "Off",
@@ -532,21 +705,71 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
              : options.scenery == SceneryQuality::low    ? "Low"
                                                          : "High",
              filter_labels.at(static_cast<std::size_t>(options.terrain_filter)), "", "", "", ""}};
-        for (std::size_t index = 0; index < labels.size(); ++index) {
-            rows.emplace_back(labels[index], values[index]);
+        for (std::size_t index = 0; index < count(); ++index) {
+            const auto row = static_cast<std::size_t>(display_row(index));
+            rows.emplace_back(labels[row], values[row]);
         }
-    } else if (page_ == Page::pause) {
-        rows = {{"Settings", ""}, {"Save slots", ""}, {"Restart mission", ""},
-                {"Save replay", "Last clip"}, {"Watch replay", ""},
-                {"Tactical map", ""}, {"Return to game", ""}};
+    } else if (page_ == Page::gameplay) {
+        const auto& hud = options.presentation;
+        rows = {{"Mode", gameplay_labels.at(static_cast<std::size_t>(options.gameplay))},
+                {"Repair guide", hud.repair_guide ? "On" : "Off"},
+                {"Pickup markers", hud.pickup_markers ? "On" : "Off"},
+                {"Objective guide", hud.objective_guide ? "On" : "Off"}, {"Back", ""}};
+        centered(options.gameplay == GameplayMode::arcade ? "Arcade has separate pilots" : "Classic and Modern share pilots", 257);
+    } else if (page_ == Page::pause || page_ == Page::settings) {
+        if (page_ == Page::pause) {
+            rows = {{"Resume", ""}, {"Restart mission", ""}, {"Tactical map", ""},
+                    {"Save / Load", actions_.practice ? "Practice" : ""}};
+        }
+        for (const auto* category : {"Controls", "Graphics", "Audio", "Gameplay", "Accessibility"}) {
+            rows.emplace_back(category, "");
+        }
+        if (page_ == Page::pause) {
+            rows.emplace_back("Replays", "");
+            rows.emplace_back("Main menu", "");
+            rows.emplace_back("Quit game", "");
+        } else {
+            const auto row = language_row(actions_, options);
+            rows.emplace_back("Game language", row ? actions_.languages[row - 1].label : "Pilot default");
+            rows.emplace_back("Back", "");
+            if (selection_ == rows.size() - 2 && notice_.empty() && options.presentation.text_scale == full_presentation_intensity) {
+                centered("Next campaign or practice", 283);
+            }
+        }
+    } else if (page_ == Page::home) {
+        rows = {{"Continue", ""}, {"New campaign", ""}, {"Practice", ""},
+                {"Game mode", gameplay_labels.at(static_cast<std::size_t>(options.gameplay))},
+                {"Campaign", actions_.campaign}, {"Pilots / DOS menu", ""}, {"Settings", ""},
+                {"Replays", ""}, {"Quit game", ""}};
+    } else if (page_ == Page::practice || page_ == Page::pilots || page_ == Page::library) {
+        const auto& choices = page_ == Page::practice ? actions_.vehicles :
+                              page_ == Page::library ? actions_.recordings : actions_.pilots;
+        for (const auto& option : choices) { rows.emplace_back(option.label, option.detail); }
+        if (page_ == Page::pilots) { rows.emplace_back("Load save slot", ""); }
+        else if (choices.empty()) { centered("Nothing available", 190); }
+        rows.emplace_back("Back", "");
+    } else if (page_ == Page::replays) {
+        const auto length = replay_labels.at(static_cast<std::size_t>(options.replay_length));
+        rows = {{"Save replay", length}, {"Watch replay", length}, {"Back", ""}};
     } else if (page_ == Page::confirm) {
-        rows = {{pending_ == NativeMenuChange::restart ? "Restart mission" :
-                 pending_ == NativeMenuChange::suspend ? "Overwrite save" : "Replace current mission", ""},
+        if (actions_.restart && (pending_ == NativeMenuChange::home || pending_ == NativeMenuChange::quit ||
+                                 pending_ == NativeMenuChange::switch_campaign)) {
+            centered("Unsaved progress will be lost", 210);
+        } else if (pending_ == NativeMenuChange::switch_campaign) {
+            centered("Loads separate pilots", 238);
+        }
+        rows = {{pending_ == NativeMenuChange::switch_campaign ? "Switch to " + std::string(gameplay_labels.at(static_cast<std::size_t>(pending_mode_))) :
+                 pending_ == NativeMenuChange::home ? "Return to main menu" :
+                 pending_ == NativeMenuChange::quit ? "Quit game" :
+                 pending_ == NativeMenuChange::restart ? "Restart mission" :
+                 pending_ == NativeMenuChange::suspend || pending_ == NativeMenuChange::save ? "Overwrite save" : "Replace current mission", ""},
                 {"Cancel", ""}};
     } else if (page_ == Page::session) {
-        rows = {{"Slot", std::to_string(slot_ + 1) + (actions_.occupied[slot_] ? "  Saved" : "  Empty")},
-                {"Suspend and quit", actions_.suspend ? "" : "Unavailable"},
+        const auto label = slot_ == checkpoint_slot ? "Retry" : std::to_string(slot_ + 1);
+        rows = {{"Slot", label + (actions_.occupied[slot_] ? "  Saved" : "  Empty")},
+                {"Save mission", actions_.suspend && slot_ != checkpoint_slot ? "" : "Unavailable"},
                 {"Load mission", actions_.occupied[slot_] ? "" : "Unavailable"},
+                {"Suspend and quit", actions_.suspend && slot_ != checkpoint_slot ? "" : "Unavailable"},
                 {"Back", ""}};
     } else if (page_ == Page::accessibility) {
         const auto percent = [](int value) { return std::to_string(value) + "%"; };
@@ -567,26 +790,39 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
                 {"Invert left X", controls.invert_x ? "On" : "Off"},
                 {"Invert left Y", controls.invert_y ? "On" : "Off"},
                 {"Invert right X", controls.invert_right_x ? "On" : "Off"},
+                {"Invert look Y", controls.invert_right_y ? "On" : "Off"},
                 {"Stick layout", controls.layout == StickLayout::twin ? "Twin stick" : "Pilot"},
                 {"Ground", controls.layout == StickLayout::twin
-                               ? ground_labels.at(static_cast<std::size_t>(controls.ground)) : "Pilot"}};
+                               ? ground_labels.at(static_cast<std::size_t>(ground_controls(options))) : "Pilot"},
+                {"Heli + hover", helicopter_controls(options) == HelicopterControls::camera ? "Camera" : "Standard"}};
         for (std::size_t action = 0; action < controls.bindings.size(); ++action) {
             rows.emplace_back(pad_action_names[action], pad_control_name(controls.bindings[action]));
         }
         rows.emplace_back("Reset controls", "");
         rows.emplace_back("Back", "");
     }
-    centered(page_ == Page::display         ? "Native Options"
+    centered(page_ == Page::home            ? "OpenSWIV3D"
+             : page_ == Page::pilots        ? "Continue"
+             : page_ == Page::practice      ? "Vehicle practice"
+             : page_ == Page::graphics      ? "Graphics"
+             : page_ == Page::audio         ? "Audio"
+             : page_ == Page::settings      ? "Settings"
+             : page_ == Page::replays || page_ == Page::library ? "Replays"
+             : page_ == Page::display         ? "Native Options"
+             : page_ == Page::gameplay      ? "Gameplay"
              : page_ == Page::pause         ? "Mission paused"
              : page_ == Page::confirm       ? "Are you sure?"
-             : page_ == Page::controller    ? "Controller"
+             : page_ == Page::controller    ? "Controls"
              : page_ == Page::accessibility ? "Accessibility"
                                             : "Save slots",
              30);
-    constexpr int first_row = 80, left = 24, right = 296;
+    constexpr int left = 24, right = 296;
+    const bool compact = (page_ == Page::pause || page_ == Page::graphics) && notice_.empty() &&
+                         options.presentation.text_scale == full_presentation_intensity;
+    const int first_row = compact ? 70 : 80;
     const int text_height = 19 * options.presentation.text_scale / full_presentation_intensity;
-    const int row_height = text_height + 4;
-    const int available_height = notice_.empty() ? 230 : 216;
+    const int row_height = text_height + (compact ? 2 : 4);
+    const int available_height = compact ? 252 : notice_.empty() ? 230 : 216;
     const auto visible_rows = static_cast<std::size_t>(available_height / row_height);
     const auto first = selection_ >= visible_rows ? selection_ - visible_rows + 1 : 0;
     if (first != 0) {
@@ -600,7 +836,8 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
         if (index == selection_) {
             for (int row = y - 2; row < y + text_height; ++row) {
                 std::fill_n(frame.pixels.begin() + row * image_width + left - 8, right - left + 16,
-                            std::uint8_t{80});
+                            std::uint8_t{76});
+                std::fill_n(frame.pixels.begin() + row * image_width + left - 8, 3, std::uint8_t{accent * 4});
             }
         }
         const int value_width = width(rows[index].second) * text_scale(rows[index].second, right - left) /
@@ -608,17 +845,23 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
         text(rows[index].first, left, y, right - left - value_width - 8);
         text(rows[index].second, right - value_width, y);
     }
-    if (page_ == Page::session && !caption_.empty() && notice_.empty()) {
-        centered(caption_, 299);
+    if (page_ == Page::session && notice_.empty()) {
+        if (preview_requested_) { centered("Checking disc...", 299); }
+        else if (!caption_.empty()) { centered(caption_, 299); }
     }
     if (!notice_.empty()) {
         centered(notice_, 297);
     }
+    if (page_ == Page::home && selection_ == 4 && !actions_.alternate.empty() && notice_.empty() &&
+        options.presentation.text_scale == full_presentation_intensity) {
+        centered("Switch to " + actions_.alternate, 297);
+    }
     centered("Arrows / D-pad    Enter / A", 335);
-    centered("Esc / B back    Alt+N close", std::max(360, 335 + text_height + 5));
+    centered(actions_.home ? "Esc / B back" : "Esc / B back    Alt+N close", std::max(360, 335 + text_height + 5));
     for (auto& pixel : frame.pixels) {
         pixel >>= 2;
     }
+    if (background && page_ != Page::session) { backdrop(frame, *background); }
     if (page_ == Page::session && !preview_.pixels.empty()) {
         thumbnail(frame, preview_, first_row + static_cast<int>(rows.size()) * row_height + 5);
     }

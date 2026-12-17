@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "branch": "native-options",
+  "branch": "alpha10",
   "target": "H700/muOS with SDL2 and OpenGL ES 3.0",
   "presentation_target_fps": 60,
   "simulation_hz": 40,
@@ -10,7 +10,7 @@
       "phase": 1,
       "name": "Controller-accessible native options",
       "status": "implemented with headless validation passed",
-      "deliverables": ["SDL2 on-screen native options", "Select/Back and Alt+N entry", "Audio and display controls", "Original and H700 graphics presets", "Persistent settings and paused clock/audio lifecycle"],
+      "deliverables": ["SDL2 on-screen native options", "Select/Back and Alt+N entry", "Audio and display controls", "Original and Handheld graphics presets", "Persistent settings and paused clock/audio lifecycle"],
       "acceptance": ["Injected controller and keyboard navigation", "Held input release on return", "Settings survive a fresh process", "Movie, menu and mission entry checks", "Windows/Linux and ARM/QEMU regressions"]
     },
     {
@@ -104,6 +104,111 @@
       "status": "implemented, physical playtest pending",
       "deliverables": ["Palette-aware bilinear and mipmapped terrain", "Haze and staggered scenery changes", "Presentation clock adjustment"],
       "acceptance": ["Software and OpenGL comparisons", "Unchanged depth, game state and controlled audio", "720p timing sample"]
+    },
+    {
+      "phase": 15,
+      "name": "Assault campaign audit",
+      "status": "bounded native comparisons complete, original runtime and earned campaign pending",
+      "deliverables": ["All eight Alien openings", "First Contact handoff", "Final loss transition"],
+      "acceptance": ["Compare mission state with alpha.9", "Check resume and mixed audio", "Verify loss movie and menu"]
+    },
+    {
+      "phase": 16,
+      "name": "Full mission replay",
+      "status": "implemented, interactive playtest pending",
+      "deliverables": ["Manual attempt export", "Opt-in results recording", "Keep recent clips"],
+      "acceptance": ["Segment rotation", "Corrupt file rejection", "Final state verification"]
+    },
+    {
+      "phase": 17,
+      "name": "Independent gameplay and graphics presets",
+      "status": "implemented",
+      "deliverables": ["Classic and Modern rules", "Persistent selection", "Shared saves for unchanged gameplay rules"],
+      "acceptance": ["Existing settings default to Classic", "Version 12 guidance migrates to Modern", "Graphics preserve assists"]
+    },
+    {
+      "phase": 18,
+      "name": "Low-health repair guidance",
+      "status": "implemented, route playtest pending",
+      "deliverables": ["Directional radar cross", "Critical warning and distance", "Nearby pickup beacon"],
+      "acceptance": ["Health thresholds and recovery", "Vehicle and terrain routing", "Software and OpenGL HUD checks"]
+    },
+    {
+      "phase": 19,
+      "name": "Modern navigation",
+      "status": "implemented, playtest pending",
+      "deliverables": ["Independent assist toggles", "Nearby pickup markers", "Current objective distance and beacon"],
+      "acceptance": ["No radar overlap", "Unchanged world and audio", "Desktop GL comparison"]
+    },
+    {
+      "phase": 20,
+      "name": "Arcade gameplay",
+      "status": "implemented, balance playtest pending",
+      "deliverables": ["Destruction chains", "Bonus repairs", "Increased supply range", "Ground armour"],
+      "acceptance": ["Score and expiry", "Pickup totals", "Armour scope", "Fixed-input campaign samples"]
+    },
+    {
+      "phase": 21,
+      "name": "Arcade recovery and progression",
+      "status": "implemented, playtest pending",
+      "deliverables": ["Separate pilot and save folders", "Retry after defeat", "Rules retained in replays"],
+      "acceptance": ["Cross-mode save rejection", "Recovery and restart", "Frontend switches on both editions"]
+    },
+    {
+      "phase": 22,
+      "name": "Arcade buggy targeting",
+      "status": "implemented, controller playtest pending",
+      "deliverables": ["Automatic primary aim", "Right-stick camera orbit and speed-sensitive return", "Target ring and radar bearing"],
+      "acceptance": ["Parked view holds and moving view recentres", "Lock retention and release", "Controller, suspend and replay checks"]
+    },
+    {
+      "phase": 23,
+      "name": "Modern and Arcade buggy steering",
+      "status": "implemented, controller playtest pending",
+      "deliverables": ["Camera-relative steering", "Vehicle-relative option", "Orbit camera in Modern"],
+      "acceptance": ["Hold a world heading during recentering", "Reverse and brake", "Restore mid-turn", "Classic controls unchanged"]
+    },
+    {
+      "phase": 24,
+      "name": "Optional camera-relative helicopter controls",
+      "status": "prototype, controller playtest pending",
+      "deliverables": ["Modern and Arcade flight setting", "Independent pan and tilt", "View-relative flight, radar and primary fire"],
+      "acceptance": ["Hold view without hover drift", "Smooth nose alignment", "Suspend and replay mid-pan", "Standard remains default"]
+    },
+    {
+      "phase": 25,
+      "name": "Camera controls across vehicles",
+      "status": "implemented, controller playtest pending",
+      "deliverables": ["Ski, Land Speeder and Skimmer camera steering", "Hovercraft flight camera", "Configurable inverted look"],
+      "acceptance": ["Preserve scripted handoffs", "Keep prior recordings playable", "Check all vehicles in Modern and Arcade"]
+    },
+    {
+      "phase": 26,
+      "name": "Native menus and practice",
+      "status": "implemented, controller playtest pending",
+      "deliverables": ["Live pause settings", "Main menu and Continue", "Vehicle practice", "Campaign and mode switching"],
+      "acceptance": ["Pause without aborting", "Retain live settings", "Isolate practice progress", "Change editions without reopening the window"]
+    },
+    {
+      "phase": 27,
+      "name": "Installed game languages",
+      "status": "implemented, full translation review pending",
+      "deliverables": ["Resource-based Language Setup", "Native game language override", "Pilot default"],
+      "acceptance": ["Retain imported preferences", "Reload pilot selection", "Check first mission in both editions"]
+    },
+    {
+      "phase": 28,
+      "name": "Native menu presentation",
+      "status": "implemented, playtest pending",
+      "deliverables": ["Animated demo backdrop", "Still pause backdrop", "Navigation sounds"],
+      "acceptance": ["Respect reduced motion", "Mute with effects volume", "Keep gameplay paused"]
+    },
+    {
+      "phase": 29,
+      "name": "Save previews and session transitions",
+      "status": "implemented, physical device measurements pending",
+      "deliverables": ["Background disc scan", "Shared verification for preview and load", "Reuse audio output across campaigns"],
+      "acceptance": ["Recheck changed media", "Load a manual slot", "Switch editions and continue in one window"]
     }
   ],
   "phase_gate": ["Usable integrated build", "Focused automated tests", "Fixed original captures where applicable", "Controlled audio and gameplay-state checks", "Source and package privacy review", "Recorded performance and remaining qualifications"]

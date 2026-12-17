@@ -36,6 +36,7 @@ struct CampaignFiles {
     std::vector<std::string> missing_captions;
 
     std::filesystem::path save_directory(const std::filesystem::path& base) const;
+    std::string title() const;
     std::string report() const;
 };
 CampaignFiles campaign_files(const std::vector<std::uint8_t>& sequence);

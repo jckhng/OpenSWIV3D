@@ -33,6 +33,7 @@ PadSample DeviceInputHost::sample_controller() {
     }
     const auto& pad = state.Gamepad;
     axes_ = {pad.sThumbLX, pad.sThumbLY, pad.sThumbRX};
+    right_y_ = pad.sThumbRY;
     pad_.connected = true;
     pad_.back = (pad.wButtons & XINPUT_GAMEPAD_BACK) != 0;
     const auto set = [&](PadControl key, bool down) { pad_.held[static_cast<std::size_t>(key)] = down; };
@@ -70,6 +71,7 @@ DeviceInput DeviceInputHost::poll(InputFocus focus, PointerMode pointer_mode, co
         result.stick_layout = options.layout;
         result.ground = options.ground;
         result.joystick = controller_axes(axes_, settings);
+        result.turret = turret_input(right_y_, pad_control_held(PadControl::r3, pad_.held), options);
         result.joystick_buttons = {{pad_control_held(PadControl::a_r2, pad_.held),
                                     pad_control_held(PadControl::b_l2, pad_.held),
                                     pad_control_held(PadControl::x, pad_.held),

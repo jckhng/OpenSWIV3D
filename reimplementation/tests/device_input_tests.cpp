@@ -61,6 +61,15 @@ int main() {
         options.invert_y = true;
         state = input.poll(InputFocus::foreground, PointerMode::free, options);
         require(state.joystick[1] == -128 && polls == sampled, "Axes did not use the remapped pad sample");
+        sample.Gamepad.sThumbRY = 32767;
+        const auto normal = input.poll(InputFocus::foreground, PointerMode::free, options);
+        options.invert_right_y = true;
+        const auto inverted = input.poll(InputFocus::foreground, PointerMode::free, options);
+        require(normal.turret.forward == 128 && inverted.turret.forward == -128 && inverted.joystick == normal.joystick,
+                "XInput look inversion changed movement or missed right Y");
+        sample.Gamepad.sThumbRY = -options.right_deadzone;
+        require(input.poll(InputFocus::foreground, PointerMode::free, options).turret.forward == 0,
+                "Inverted look ignored the right stick deadzone");
         buttons = static_cast<short>(0x8000);
         state = input.poll(InputFocus::foreground,PointerMode::relative);
         require(state.mouse == std::array<int,3>{} && state.mouse_buttons[0],"Pointer capture jumped on entry");

@@ -4,6 +4,7 @@
 #include "../src/input_script.hpp"
 #include "../src/mission_render.hpp"
 #include "../src/hud.hpp"
+#include "../src/repair_guide.hpp"
 #include "../src/ground_effects.hpp"
 
 #include <chrono>
@@ -90,6 +91,29 @@ void test_motion() {
             "Interpolation did not relink the previous actor cell");
     require(current.entities[0].words[7] == 100 && current.grid[63] == no_entity,
             "Interpolation mutated retained gameplay state");
+    {
+        auto a = previous, b = current;
+        a.rules = b.rules = RuleSet::arcade;
+        a.flight.craft = b.flight.craft = CraftKind::buggy;
+        a.orbit.yaw = CameraOrbit::turn / 2 - 4 * CameraOrbit::scale;
+        b.orbit.yaw = -a.orbit.yaw;
+        b.orbit.pitch = 2 * CameraOrbit::scale;
+        const auto view = detail::interpolate_motion(a, b, 0.5).orbit;
+        require(std::abs(view.yaw) == CameraOrbit::turn / 2 && view.pitch == CameraOrbit::scale,
+                "Interpolating past the rear view swung the camera through the front");
+        for (auto craft : {CraftKind::ski, CraftKind::land_speeder, CraftKind::skimmer, CraftKind::hover, CraftKind::helicopter}) {
+            b.flight.craft = craft;
+            b.camera_flight = craft == CraftKind::helicopter || craft == CraftKind::hover;
+            require(detail::interpolate_motion(a, b, 0.5).orbit.yaw == b.orbit.yaw,
+                    "Camera blended across a vehicle change");
+            a.flight.craft = craft;
+            a.camera_flight = b.camera_flight;
+            const auto blended = detail::interpolate_motion(a, b, 0.5).orbit;
+            require(blended.yaw == view.yaw && blended.pitch == view.pitch, "Vehicle view missed interpolation");
+        }
+        b.orbit = {};
+        require(detail::interpolate_motion(a, b, 0.5).orbit.yaw == 0, "R3 smeared the old view");
+    }
     auto before_scan = previous;
     auto after_scan = current;
     before_scan.entities.front().words[6] = 60;
@@ -285,6 +309,46 @@ void test_widescreen_edges(const swiv3d::detail::MissionSession& session, const 
         place(side * 522, 0);
         view = camera;
         const auto background = render(view, wide, RenderOutput::pixels, 100);
+        state.rules = RuleSet::arcade;
+        state.flight.craft = CraftKind::buggy;
+        state.arcade.turret.target = target.slot;
+        lock = state.player;
+        view = camera;
+        const auto assisted = render(view, wide, RenderOutput::pixels, 100);
+        require(assisted.target_markers[2] >= 0 && assisted.pixels != background.pixels &&
+                assisted.view_transform == background.view_transform, "Buggy sight missing or moved chase camera");
+        state.orbit.yaw = side * CameraOrbit::turn / 4;
+        view = camera;
+        const auto orbit = render(view, wide, RenderOutput::pixels, 100);
+        const auto& eye = orbit.camera_position;
+        const auto& look = orbit.camera_target;
+        require(side * (look[0] - eye[0]) > 800 && std::abs(look[2] - eye[2]) < 1 &&
+                    eye[1] >= height(static_cast<int>(eye[0] * 256), static_cast<int>(eye[2] * 256)) / 256.0f + 120,
+                "Buggy orbit direction or terrain clearance changed");
+        state.orbit = {};
+        state.steering = {side > 0 ? 128 : 384, 0, true};
+        view.position[0] -= 200;
+        const auto turning = render(view, wide, RenderOutput::pixels, 100);
+        require(std::abs(turning.camera_target[2] - turning.camera_position[2]) < 1 &&
+                    side * (turning.camera_target[0] - turning.camera_position[0]) > 800,
+                "The camera overshot the selected world heading during a turn");
+        state.steering = {};
+        view = camera;
+        const auto centred = render(view, wide, RenderOutput::pixels, 100);
+        require(centred.view_transform == background.view_transform, "Orbit changed the retained chase camera");
+        state.arcade.turret = {};
+        state.flight.craft = CraftKind::helicopter;
+        state.rules = RuleSet::original;
+        state.camera_flight = true;
+        state.orbit.yaw = side * CameraOrbit::turn / 4;
+        view = camera;
+        view.position[0] += 200;
+        const auto flight = render(view, wide, RenderOutput::pixels, 100);
+        require(std::abs(flight.camera_target[2] - flight.camera_position[2]) < 1 &&
+                    side * (flight.camera_target[0] - flight.camera_position[0]) > 800,
+                "Helicopter view drifted with the underlying chase camera");
+        state.camera_flight = false;
+        state.orbit = {};
         for (int marker : {0, 3}) {
             lock = marker == 0 ? target.slot : no_entity;
             if (marker == 3) { state.objective_targets = {{target.slot, 0}}; }
@@ -406,6 +470,56 @@ void test_accessibility_resources(const std::filesystem::path& game, const std::
         timing.resolution = resolution;
         const auto world = detail::render_mission(state, session.frontend->state(), bytes, directory, height,
                                                   &session.globals, nullptr, timing);
+        enum class Projection { centre, radar };
+        const auto guided = [&](const detail::RepairGuide* cue, PresentationOptions options,
+                                Projection where = Projection::centre) {
+            auto frame = world;
+            // Project a test beacon at the centre, independent of the mission camera.
+            frame.view_transform = {player->words[7] >> 8, (player->words[8] >> 8) + 60,
+                                    (player->words[9] >> 8) - 400, 256, 0, 0, 0, 256, 0, 0, 0, 256};
+            if (where == Projection::radar) {
+                frame.view_transform[5] = (artwork_width(world.size) / 10 - world.size.width / 2) * 425 / 400;
+                frame.view_transform[8] = (world.size.height / 2 - world.size.height / 8) * 425 / 400;
+            }
+            detail::draw_initial_hud(frame, session.globals, session.frontend->state(), state,
+                                     session.mission->resource(103), session.mission->resource(108),
+                                     session.mission->resource(11003), detail::MapMarkers::normal, options, 0, cue);
+            return frame.pixels;
+        };
+        detail::RepairGuide cue{state.player, 0, 100, 13, true};
+        const auto baseline = guided(nullptr, {});
+        PresentationOptions repairs;
+        repairs.repair_guide = true;
+        repairs.flashes = 0;
+        require(baseline == guided(&cue, {}) && baseline == guided(nullptr, repairs),
+                "Repair guide leaked into normal play");
+        cue.critical = false;
+        const auto distant = guided(&cue, repairs);
+        const int nose = player->words[13];
+        player->words[13] = 128;
+        const auto east = guided(&cue, repairs);
+        player->words[13] = nose;
+        state.camera_flight = true;
+        state.orbit.yaw = 128 * CameraOrbit::scale;
+        require(guided(&cue, repairs) == east, "Radar and repair guide did not follow the flight camera");
+        state.camera_flight = false;
+        state.orbit = {};
+        cue.tiles = 12;
+        require(distant == guided(&cue, repairs, Projection::radar), "World marker obscured the radar");
+        cue.critical = true;
+        cue.tiles = 13;
+        const auto far = guided(&cue, repairs);
+        require(far != baseline, "Missing radar indicator");
+        cue.tiles = 12;
+        const auto near_pixels = guided(&cue, repairs);
+        int changed = 0;
+        for (int y = world.size.height / 3; y < world.size.height * 2 / 3; ++y) {
+            for (int x = world.size.width / 3; x < world.size.width * 2 / 3; ++x) {
+                const auto index = y * world.size.width + x;
+                if (far[index] != near_pixels[index]) { ++changed; }
+            }
+        }
+        require(changed > 0, "Missing repair beacon");
         if (resolution == RenderResolution::original) {
             const auto palette = session.mission->resource(11003);
             for (const int aim : {-128, 128}) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_input.hpp"
+#include <utility>
 #include "controller_options.hpp"
 
 namespace swiv3d::host {
@@ -20,6 +21,7 @@ public:
     void control(PadControl button, bool down);
     KeyboardState keys() const;
     void dispatched();
+    bool take_pause() { return std::exchange(pause_requested_, false); }
 
 private:
     void rebuild_pad();
@@ -29,6 +31,7 @@ private:
     NativeInput& inputs_;
     const ControllerOptions& options_;
     InputMode input_mode_ = InputMode::menu;
+    bool pause_requested_ = false, pause_held_ = false;
     bool wheel_ = false;
     int character_ = 0;
     std::array<bool, pad_control_count> controls_{}, blocked_controls_{};

@@ -250,7 +250,25 @@ void run() {
         SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_LEFTX, -32768);
         SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_LEFTY, -32768);
         SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX, 32767);
+        SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY, -32768);
+        SDL_JoystickSetVirtualButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK, 1);
         const auto sticks = devices.poll(InputFocus::foreground, PointerMode::free);
+        require(sticks.turret.forward == 128 && sticks.turret.reset, "SDL2 turret input lost");
+        ControllerOptions custom;
+        custom.helicopter = HelicopterControls::camera;
+        custom.ground = GroundControls::aim;
+        custom.bindings[pad_fire_action] = PadControl::r3;
+        SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY, 32767);
+        const auto rear = devices.poll(InputFocus::foreground, PointerMode::free, custom);
+        require(rear.turret.helicopter == HelicopterControls::camera, "Camera flight depended on ground controls");
+        require(rear.turret.forward == -128 && !rear.turret.reset, "Rear aim or custom R3 binding lost");
+        custom.invert_right_y = true;
+        const auto inverted = devices.poll(InputFocus::foreground, PointerMode::free, custom);
+        require(inverted.turret.forward == 128 && !inverted.turret.reset && inverted.joystick == rear.joystick,
+                "SDL2 inverted look affected movement, pan or R3");
+        SDL_JoystickSetVirtualAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY, -32768);
+        require(devices.poll(InputFocus::foreground, PointerMode::free, custom).turret.forward == -128,
+                "SDL2 inverted look lost the negative endpoint");
         require(sticks.stick_layout == StickLayout::twin && sticks.ground == GroundControls::drive &&
                     sticks.joystick == std::array<int, 3>{-128, 128, 128},
                 "SDL2 twin-stick axis order, range or orientation changed");

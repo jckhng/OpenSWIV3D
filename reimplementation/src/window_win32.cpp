@@ -152,7 +152,10 @@ public:
         release_surface();
     }
 
-    bool take_native_menu_request() { return std::exchange(native_menu_requested_, false); }
+    bool take_native_menu_request() {
+        const bool pause = pad_.take_pause();
+        return std::exchange(native_menu_requested_, false) || pause;
+    }
     void configure(const NativeOptions& options) {
         validate_native_options(options);
         if (options.renderer != options_.renderer) {

@@ -78,6 +78,15 @@ bool pad_control_held(PadControl control, const std::array<bool, pad_control_cou
     }
     return physical.at(static_cast<std::size_t>(control));
 }
+TurretInput turret_input(int forward, bool clicked, const ControllerOptions& options) {
+    if (options.layout != StickLayout::twin ||
+        (options.ground != GroundControls::drive && options.ground != GroundControls::vehicle &&
+         options.helicopter != HelicopterControls::camera)) { return {}; }
+    const auto& bindings = options.bindings;
+    return {stick(forward, options.right_deadzone) * (options.invert_right_y ? -1 : 1),
+            clicked && std::find(bindings.begin(), bindings.end(), PadControl::r3) == bindings.end(), options.helicopter};
+}
+
 std::array<int, 3> controller_axes(const std::array<int, 3>& raw, const ControllerOptions& options) {
     validate_controller_options(options);
     return {{stick(raw[0], options.left_deadzone) * (options.invert_x ? -1 : 1),

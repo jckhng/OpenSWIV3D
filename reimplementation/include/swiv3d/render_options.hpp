@@ -50,6 +50,7 @@ struct PresentationOptions {
     int text_scale = full_presentation_intensity;
     int camera_motion = full_presentation_intensity;
     int flashes = full_presentation_intensity;
+    bool repair_guide = false, pickup_markers = false, objective_guide = false;
 };
 
 inline void validate_presentation_options(const PresentationOptions& options) {
@@ -62,7 +63,7 @@ inline void validate_presentation_options(const PresentationOptions& options) {
 }
 
 inline bool original_presentation(const PresentationOptions& options) {
-    return options.hud_scale == full_presentation_intensity &&
+    return !options.repair_guide && !options.pickup_markers && !options.objective_guide && options.hud_scale == full_presentation_intensity &&
            options.text_scale == full_presentation_intensity &&
            options.camera_motion == full_presentation_intensity &&
            options.flashes == full_presentation_intensity;

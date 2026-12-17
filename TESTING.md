@@ -47,6 +47,27 @@ the data and loader. Continue with the interactive checks below.
     Hold X at full throttle, then release it. In Controller > Ground, try
     Drive + aim, steer left while aiming right and check the radar and shots.
     Release the right stick to centre fire. Compare with Classic steering.
+    In Modern and Arcade, choose Ground > Camera. Park and pan 90 degrees.
+    Release the right stick and push the left stick up. Check that the
+    buggy turns towards the view without camera overshoot. Hold left
+    and verify a single turn. Reverse, brake, interrupt a return and
+    check R3. Save, reload and replay mid-turn. Select Vehicle and verify
+    hull-relative steering with free look. Classic Drive retains the
+    right-stick steering fallback. Check assisted tracking, lock expiry
+    and reacquisition only in Arcade.
+    Repeat the camera and reverse checks with the ski in Arctic 1, the
+    Land Speeder in Assault ALIEN00 and the Skimmer in ALIEN03. Hold the
+    sticks through the ALIEN00 opening and confirm control starts at the
+    parked Land Speeder. Check a vehicle exchange clears the old view.
+    In mission one, choose Twin stick and Heli + hover > Camera in Modern
+    and Arcade. Pan while hovering, then hold forward and pan again.
+    Check that the nose catches up without sideways drift at rest.
+    Strafe, reverse, tilt and centre with R3. Enable Invert look Y and
+    pull back to look up. Check the buggy too. Confirm that movement
+    and pan are unchanged and that the setting survives a restart.
+    Repeat with the hovercraft in Mars 2. Check the radar, repair
+    guide and primary fire against the view. Try a mid-turn save and
+    replay, then return to Standard and verify the original controls.
 13. Open Tactical map. Cycle zoom with left/right, then at 1x press up to
     reveal both exchanges. Verify the cyan H and yellow square. Return with B,
     resume and check that no input leaked through. Check that collecting a
@@ -76,6 +97,45 @@ the data and loader. Continue with the interactive checks below.
 17. For the Windows SDL2 build, start with Play.cmd and repeat with
     Play-Software.cmd. Confirm both launchers find the same pilot after
     relaunch and that both can load a suspend saved by the other renderer.
+
+18. Select Modern and take damage in the buggy. Below 40% follow the
+    radar cross. Below 20% check the distance and pulse. Disable flashing,
+    approach within 12 tiles and check the world marker. Recover above 40%.
+    Compare with Enhanced Plus at the same position and health.
+19. On Save replay select Mission, play over a minute and verify playback
+    from the start. Select Auto full and reach results. Verify that mission
+    file with the command in the README. Check both editions separately.
+
+20. Change graphics with a custom selection of Modern assists. Check that
+    each toggle persists, and that enabling Classic disables all assists.
+21. At pilot selection, cancel an Arcade switch and then confirm it. Create
+    an Arcade pilot. Check that the original profile and slots are isolated.
+    Test a chain of five credited destructions and collect a bonus repair.
+    Compare the original pickup total before and after.
+22. Drive for at least ten seconds above half health, then reach defeat.
+    From Session, preview Retry and load it. Confirm position, inventory
+    and active Arcade rules. Return to Modern and verify the original pilot.
+
+23. Launch with --frontend --native-menu and --alternate-game. Create a pilot,
+    pause with Start and change Controls > Invert look Y. Save without quitting.
+    Return to the main menu, load the slot and check the camera.
+24. Start practice in each available vehicle. Restart and return to the menu.
+    Verify that pilots, manual saves and retry files are unchanged. Switch
+    editions, check the practice list, then switch back and check Continue.
+25. Cancel and confirm an Arcade mode switch during play. Verify that Cancel
+    preserves the mission and confirmation opens the corresponding pilot list.
+    Open Pilots / DOS menu and use Alt+N at pilot selection to return.
+
+26. Import an English-only profile. In the DOS menu select French and reopen
+    that pilot. Check that Language still highlights French. Start a native
+    practice session with a different Game language, then restore Pilot default.
+27. Watch the demo, set camera motion to zero and check that it freezes.
+    Mute effects and navigate with the D-pad. Check for silence. Restore
+    effects and confirm move, select and adjustment sounds. Pause on a moving
+    vehicle and check that gameplay stays still.
+28. With CD music, preview a save, switch slots quickly, load and return to
+    the menu. Verify that an unrelated disc or a damaged save is rejected.
+    Switch editions twice and confirm audio and pilot isolation.
 
 Record the package SHA-256, Windows version, data edition and result for each
 step. Include controller and audio hardware if you used them.

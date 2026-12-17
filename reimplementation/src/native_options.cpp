@@ -1,4 +1,5 @@
 #include "native_options.hpp"
+#include "swiv3d/frontend.hpp"
 #include "atomic_file.hpp"
 #include "edition.hpp"
 
@@ -22,8 +23,12 @@ namespace swiv3d::host {
 namespace {
 
 constexpr int separate_trigger_version = 9;
-constexpr int options_version = 11;
-constexpr std::array ground_names{"classic", "drive", "aim"};
+constexpr int native_pause_version = 17;
+constexpr int options_version = 18;
+constexpr std::array gameplay_names{"classic", "modern", "arcade"};
+constexpr std::array replay_lengths{"recent", "mission", "automatic"};
+constexpr std::array helicopter_names{"standard", "camera"};
+constexpr std::array ground_names{"classic", "drive", "aim", "vehicle"};
 constexpr std::array stick_names{"pilot", "twin"};
 constexpr int maximum_window_extent = std::numeric_limits<short>::max();
 
@@ -79,16 +84,34 @@ bool switch_value(const std::string& value) {
 }
 }
 
+void set_gameplay(NativeOptions& options, GameplayMode mode) {
+    options.gameplay = mode;
+    const bool assists = mode != GameplayMode::classic;
+    options.presentation.repair_guide = assists;
+    options.presentation.pickup_markers = assists;
+    options.presentation.objective_guide = assists;
+}
+
 void validate_native_options(const NativeOptions& options) {
+    validate_choice(options.gameplay, gameplay_names, "gameplay");
+    if (options.game_language && *options.game_language >= maximum_languages) {
+        throw std::runtime_error("Invalid game language");
+    }
+    const auto& hud = options.presentation;
+    if (options.gameplay == GameplayMode::classic && (hud.repair_guide || hud.pickup_markers || hud.objective_guide)) {
+        throw std::runtime_error("HUD assists require Modern or Arcade");
+    }
     detail::validate_output_levels(options.audio);
     validate_controller_options(options.controller);
     validate_presentation_options(options.presentation);
     render_size(options.resolution);
     draw_limits(options.draw_distance);
     validate_choice(options.controller.layout, stick_names, "pad_layout");
+    validate_choice(options.controller.helicopter, helicopter_names, "pad_helicopter");
     validate_choice(options.controller.ground, ground_names, "pad_ground");
     validate_choice(options.scaling, scaling_names, "scaling");
     validate_choice(options.renderer, renderer_names, "renderer");
+    validate_choice(options.replay_length, replay_lengths, "replay_length");
     validate_choice(options.motion, motion_names, "motion");
     validate_choice(options.scenery, quality_names, "scenery");
     validate_choice(options.lighting, lighting_names, "lighting");
@@ -187,6 +210,11 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
     if (version < 1 || version > options_version) {
         throw std::runtime_error("Unsupported native settings version");
     }
+    if (values.count("gameplay")) {
+        auto mode = GameplayMode::classic;
+        read_choice(mode, gameplay_names, "gameplay", values.at("gameplay"));
+        set_gameplay(options, mode);
+    }
     auto layout = StickLayout::twin;
     if (values.count("pad_layout")) {
         read_choice(layout, stick_names, "pad_layout", values.at("pad_layout"));
@@ -199,6 +227,25 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
         const auto& value = entry.second;
         if (key == "version" || key == "pad_layout") {
             continue;
+        } else if (key == "game_language") {
+            options.game_language = static_cast<unsigned>(number(value));
+        } else if (key == "gameplay") {
+            continue;
+        } else if (key == "experience" && version == 12 && !values.count("gameplay")) {
+            if (value == "reimagined") {
+                options.gameplay = GameplayMode::modern;
+                options.presentation.repair_guide = true;
+            } else if (value != "standard") {
+                throw std::runtime_error("Invalid legacy experience");
+            }
+        } else if (key == "repair_guide") {
+            options.presentation.repair_guide = switch_value(value);
+        } else if (key == "pickup_markers") {
+            options.presentation.pickup_markers = switch_value(value);
+        } else if (key == "objective_guide") {
+            options.presentation.objective_guide = switch_value(value);
+        } else if (key == "replay_length") {
+            read_choice(options.replay_length, replay_lengths, key, value);
         } else if (key == "hud_scale") {
             options.presentation.hud_scale = number(value);
         } else if (key == "text_scale") {
@@ -207,6 +254,8 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
             options.presentation.camera_motion = number(value);
         } else if (key == "flash_intensity") {
             options.presentation.flashes = number(value);
+        } else if (key == "pad_helicopter") {
+            read_choice(options.controller.helicopter, helicopter_names, "pad_helicopter", value);
         } else if (key == "pad_ground") {
             read_choice(options.controller.ground, ground_names, "pad_ground", value);
         } else if (key == "pad_left_deadzone") {
@@ -219,6 +268,8 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
             options.controller.invert_y = switch_value(value);
         } else if (key == "pad_invert_right_x") {
             options.controller.invert_right_x = switch_value(value);
+        } else if (key == "pad_invert_right_y") {
+            options.controller.invert_right_y = switch_value(value);
         } else if (key.compare(0, 9, "pad_bind_") == 0) {
             const auto found = std::find(pad_action_keys.begin(), pad_action_keys.end(), key.substr(9));
             if (found == pad_action_keys.end()) {
@@ -277,6 +328,11 @@ NativeOptions load_native_options(const std::filesystem::path& path) {
         }
         set_stick_layout(options.controller, StickLayout::twin);
     }
+    auto& buttons = options.controller.bindings;
+    if (version < native_pause_version && buttons[pad_pause_action] == PadControl::none &&
+        buttons[pad_abort_action] == PadControl::start) {
+        std::swap(buttons[pad_pause_action], buttons[pad_abort_action]);
+    }
     if (x.has_value() != y.has_value()) { throw std::runtime_error("Native window position requires both coordinates"); }
     if (x) { options.position = WindowPosition{*x, *y}; }
     validate_native_options(options);
@@ -306,7 +362,13 @@ void save_native_options(const std::filesystem::path& path, const NativeOptions&
            << "window_height=" << options.window_height << '\n'
            << "window_x=" << (options.position ? std::to_string(options.position->x) : "auto") << '\n'
            << "window_y=" << (options.position ? std::to_string(options.position->y) : "auto") << '\n';
-    output << "hud_scale=" << options.presentation.hud_scale << '\n'
+    if (options.game_language) { output << "game_language=" << *options.game_language << '\n'; }
+    output << "gameplay=" << gameplay_names[static_cast<std::size_t>(options.gameplay)] << '\n'
+           << "repair_guide=" << options.presentation.repair_guide << '\n'
+           << "pickup_markers=" << options.presentation.pickup_markers << '\n'
+           << "objective_guide=" << options.presentation.objective_guide << '\n'
+           << "replay_length=" << replay_lengths[static_cast<std::size_t>(options.replay_length)] << '\n'
+           << "hud_scale=" << options.presentation.hud_scale << '\n'
            << "text_scale=" << options.presentation.text_scale << '\n'
            << "camera_motion=" << options.presentation.camera_motion << '\n'
            << "flash_intensity=" << options.presentation.flashes << '\n';
@@ -315,8 +377,10 @@ void save_native_options(const std::filesystem::path& path, const NativeOptions&
            << "pad_right_deadzone=" << options.controller.right_deadzone << '\n'
            << "pad_invert_x=" << options.controller.invert_x << '\n'
            << "pad_invert_y=" << options.controller.invert_y << '\n'
+           << "pad_helicopter=" << helicopter_names[static_cast<std::size_t>(options.controller.helicopter)] << '\n'
            << "pad_ground=" << ground_names[static_cast<std::size_t>(options.controller.ground)] << '\n'
-           << "pad_invert_right_x=" << options.controller.invert_right_x << '\n';
+           << "pad_invert_right_x=" << options.controller.invert_right_x << '\n'
+           << "pad_invert_right_y=" << options.controller.invert_right_y << '\n';
     for (std::size_t action = 0; action < options.controller.bindings.size(); ++action) {
         output << "pad_bind_" << pad_action_keys[action] << '='
                << pad_control_token(options.controller.bindings[action]) << '\n';

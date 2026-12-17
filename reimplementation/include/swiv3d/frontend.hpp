@@ -4,6 +4,7 @@
 #include "swiv3d/controller.hpp"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace swiv3d {
@@ -120,6 +121,19 @@ struct FrontendState {
     std::string grab_name;
 };
 
+constexpr int menu_move_sound = 6002, menu_action_sound = 6003, menu_slider_sound = 6004;
+constexpr unsigned maximum_languages = 15;
+struct GameLanguage {
+    unsigned id;
+    std::string label;
+};
+
+struct CampaignPilot {
+    unsigned slot;
+    std::string name;
+    unsigned level;
+};
+
 // Semantic frontend with retained landscape animation clocks. The caller supplies
 // completed landscape updates; device scheduling and menu drawing remain separate.
 class Frontend {
@@ -130,6 +144,11 @@ public:
     void press(std::uint32_t scan, KeyShift shift = KeyShift::released);
     // Count completed menu draws before delivering live queued keys.
     void presented();
+    std::vector<CampaignPilot> campaign_pilots();
+    void create_campaign_pilot();
+    std::vector<GameLanguage> languages() const;
+    void launch_campaign(unsigned slot, std::optional<unsigned> language = {});
+    void launch_practice(unsigned level, std::optional<unsigned> language = {});
     bool accepts_queued_key(std::uint32_t scan) const;
     void devices(DeviceCapabilities capabilities);
     int take_cheat();

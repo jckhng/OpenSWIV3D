@@ -15,6 +15,8 @@ namespace swiv3d::host {
 enum class WindowMode { windowed, borderless };
 enum class DisplayScaling { aspect, stretch };
 enum class RenderBackend { software, gles };
+enum class GameplayMode { classic, modern, arcade };
+enum class ReplayLength { recent, mission, automatic };
 enum class MotionMode { original, smooth };
 
 struct DisplayViewport {
@@ -50,6 +52,9 @@ struct NativeOptions {
     detail::OutputLevels audio{detail::full_output_volume, balanced_music, detail::full_output_volume};
     ControllerOptions controller;
     PresentationOptions presentation;
+    GameplayMode gameplay = GameplayMode::classic;
+    std::optional<unsigned> game_language;
+    ReplayLength replay_length = ReplayLength::recent;
     WindowMode mode = WindowMode::windowed;
     DisplayScaling scaling = DisplayScaling::aspect;
     RenderBackend renderer = RenderBackend::software;
@@ -64,6 +69,24 @@ struct NativeOptions {
     int window_width = 960, window_height = 720;
     std::optional<WindowPosition> position;
 };
+
+inline HelicopterControls helicopter_controls(const NativeOptions& options) {
+    if (options.gameplay == GameplayMode::classic || options.controller.layout != StickLayout::twin) {
+        return HelicopterControls::standard;
+    }
+    return options.controller.helicopter;
+}
+
+// Resolve Drive when sampling input so recordings keep the steering used at the time.
+inline GroundControls ground_controls(const NativeOptions& options) {
+    const auto ground = options.controller.ground;
+    if (options.gameplay == GameplayMode::classic) {
+        return ground == GroundControls::vehicle ? GroundControls::drive : ground;
+    }
+    return ground == GroundControls::drive ? GroundControls::camera : ground;
+}
+
+void set_gameplay(NativeOptions& options, GameplayMode mode);
 
 struct Installation {
     std::filesystem::path game, cue;

@@ -55,13 +55,14 @@ struct PadSample {
 
 struct ControllerOptions {
     StickLayout layout = StickLayout::twin;
+    HelicopterControls helicopter = HelicopterControls::standard;
     GroundControls ground = GroundControls::drive;
     int left_deadzone = 7849, right_deadzone = 8689;
-    bool invert_x = false, invert_y = false, invert_right_x = false;
+    bool invert_x = false, invert_y = false, invert_right_x = false, invert_right_y = false;
     std::array<PadControl, pad_action_count> bindings{
         {PadControl::left, PadControl::right, PadControl::up, PadControl::down, PadControl::x,
          PadControl::y, PadControl::a_r2, PadControl::b_l2, PadControl::l1, PadControl::r1, PadControl::none,
-         PadControl::none, PadControl::start}};
+         PadControl::start, PadControl::none}};
 };
 
 void set_stick_layout(ControllerOptions& options, StickLayout layout);
@@ -70,6 +71,7 @@ const char* pad_control_token(PadControl control);
 const char* pad_control_name(PadControl control);
 PadControl parse_pad_control(const std::string& token);
 bool pad_control_held(PadControl control, const std::array<bool, pad_control_count>& physical);
+TurretInput turret_input(int forward, bool clicked, const ControllerOptions& options);
 std::array<int, 3> controller_axes(const std::array<int, 3>& raw, const ControllerOptions& options);
 
 }

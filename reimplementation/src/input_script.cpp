@@ -105,7 +105,8 @@ void load_mission(MissionSession& session) {
     if (session.mission) { request.flight_attitude = session.mission->state().flight.attitude; }
     auto path = session.game / request.level_file;
     path.replace_extension(".SLV");
-    session.mission = std::make_unique<Mission>(Archive::open(path), request, session.frontend->configuration(), &session.globals);
+    session.mission = std::make_unique<Mission>(Archive::open(path), request, session.frontend->configuration(),
+                                                &session.globals, session.rules);
     if (session.audio) { session.audio->stop(); session.audio->music_track(request.tracks.at(request.music_type)); }
 }
 
@@ -186,8 +187,9 @@ std::vector<FlightSegment> read_flight(std::istream& input) {
     return result;
 }
 
-MissionSession start_mission(const std::filesystem::path& game, const std::filesystem::path& input, const std::filesystem::path& profile, MoviePlayback movies) {
+MissionSession start_mission(const std::filesystem::path& game, const std::filesystem::path& input, const std::filesystem::path& profile, MoviePlayback movies, RuleSet rules) {
     auto session = make_session(game,profile,movies);
+    session.rules = rules;
     const bool resume = !profile.empty() && std::filesystem::exists(profile);
     auto& frontend = session.frontend;
     const auto rows = frontend->rows();
@@ -208,6 +210,31 @@ MissionSession start_mission(const std::filesystem::path& game, const std::files
         throw std::runtime_error("Frontend script did not reach a mission request");
     }
     return session;
+}
+
+MissionSession start_lobby(const std::filesystem::path& game, const std::filesystem::path& profile) {
+    auto session = make_session(game, profile, MoviePlayback::play);
+    session.frontend_playback = FrontendPlayback::interactive;
+    load_demo(session);
+    return session;
+}
+
+MissionSession start_practice(const std::filesystem::path& game, unsigned level, RuleSet rules, std::optional<unsigned> language) {
+    auto session = make_session(game, {}, MoviePlayback::skip);
+    session.rules = rules;
+    session.frontend = std::make_unique<Frontend>(session.globals, std::vector<std::uint8_t>{});
+    load_demo(session);
+    session.frontend->launch_practice(level, language);
+    load_mission(session);
+    if (session.frontend->state().phase != FrontendPhase::mission_request) {
+        throw std::runtime_error("Practice mission unavailable");
+    }
+    return session;
+}
+
+void launch_campaign(MissionSession& session, unsigned pilot, std::optional<unsigned> language) {
+    session.frontend->launch_campaign(pilot, language);
+    load_mission(session);
 }
 
 MissionSession start_frontend(const std::filesystem::path& game, const std::filesystem::path& profile) {
@@ -374,7 +401,7 @@ MissionFrame restart_mission(MissionSession& session, RenderTiming timing) {
     auto path = session.game / request.level_file;
     path.replace_extension(".SLV");
     auto mission = std::make_unique<Mission>(Archive::open(path), request, session.frontend->configuration(),
-                                             &session.globals);
+                                             &session.globals, session.rules);
     const auto frontend = session.frontend->state();
     const auto track = frontend.tracks.at(frontend.music_type);
     std::swap(mission, session.mission);

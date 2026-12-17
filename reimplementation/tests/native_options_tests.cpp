@@ -91,12 +91,17 @@ void test_options(const std::filesystem::path& directory) {
     auto options = defaults;
     options.audio = {90, 40, 70};
     options.presentation = {125, 150, 50, 25};
+    set_gameplay(options, GameplayMode::arcade);
+    options.presentation.pickup_markers = false;
+    options.replay_length = ReplayLength::mission;
     set_stick_layout(options.controller, swiv3d::StickLayout::pilot);
     options.controller.ground = swiv3d::GroundControls::aim;
     options.controller.left_deadzone = 12000;
     options.controller.right_deadzone = 0;
     options.controller.invert_y = true;
+    options.controller.invert_right_y = true;
     options.controller.bindings[6] = PadControl::y;
+    options.game_language = 1;
     options.controller.bindings[pad_pause_action] = PadControl::r3;
     options.mode = WindowMode::borderless;
     options.scaling = DisplayScaling::stretch;
@@ -110,6 +115,7 @@ void test_options(const std::filesystem::path& directory) {
     options.position = WindowPosition{-1280, 120};
     save_native_options(path, options);
     const auto loaded = load_native_options(path);
+    require(loaded.game_language == 1, "Lost game language");
     require(loaded.audio.master == 90 && loaded.audio.music == 40 && loaded.audio.effects == 70 &&
             loaded.mode == WindowMode::borderless && loaded.scaling == DisplayScaling::stretch &&
             loaded.terrain_filter == swiv3d::TerrainFilter::mipmapped &&
@@ -119,10 +125,13 @@ void test_options(const std::filesystem::path& directory) {
     require(loaded.controller.layout == swiv3d::StickLayout::pilot &&
                 loaded.controller.ground == swiv3d::GroundControls::aim &&
                 loaded.controller.left_deadzone == 12000 && loaded.controller.right_deadzone == 0 &&
-                loaded.controller.invert_y && loaded.controller.bindings[6] == PadControl::y &&
+                loaded.controller.invert_y && loaded.controller.invert_right_y &&
+                loaded.controller.bindings[6] == PadControl::y &&
                 loaded.controller.bindings[pad_pause_action] == PadControl::r3,
             "Controller preferences failed to reload");
-    require(loaded.presentation.hud_scale == 125 && loaded.presentation.text_scale == 150 &&
+    require(loaded.gameplay == GameplayMode::arcade && !loaded.presentation.pickup_markers &&
+                loaded.presentation.repair_guide && loaded.presentation.objective_guide &&
+                loaded.replay_length == ReplayLength::mission && loaded.presentation.hud_scale == 125 && loaded.presentation.text_scale == 150 &&
                 loaded.presentation.camera_motion == 50 && loaded.presentation.flashes == 25,
             "Presentation preferences failed to reload");
     auto fog = options;
@@ -181,6 +190,7 @@ void test_options(const std::filesystem::path& directory) {
     for (const auto* malformed : {"pad_left_deadzone=-1",
                                   "pad_right_deadzone=32767",
                                   "pad_invert_y=2",
+                                  "pad_invert_right_y=2",
                                   "pad_bind_fire=unknown",
                                   "pad_bind_missing=a",
                                   "music_volume=-1",
@@ -193,9 +203,9 @@ void test_options(const std::filesystem::path& directory) {
                                   "resolution=1920x1080",
                                   "draw_distance=unknown",
                                   "window_x=1",
-                                  "version=12",
+                                  "version=19", "game_language=-1", "game_language=15", "experience=invalid", "gameplay=invalid", "repair_guide=2", "replay_length=unknown",
                                   "terrain_filter=bad",
-                                  "pad_ground=invalid",
+                                  "pad_ground=invalid", "pad_helicopter=unknown",
                                   "pad_layout=invalid",
                                   "combat_effects=invalid",
                                   "lighting=invalid",
@@ -295,6 +305,45 @@ void test_options(const std::filesystem::path& directory) {
                 migrated.controller.bindings[pad_fire_action] == PadControl::r3 &&
                 migrated.controller.bindings[pad_special_action] == PadControl::l3 && migrated.audio.music == 17,
             "Ground defaults replaced existing twin-stick bindings or volume");
+    {
+        std::ofstream output(path);
+        output << "version=11\nresolution=1280x720\nmotion=smooth\n";
+    }
+    migrated = load_native_options(path);
+    require(migrated.gameplay == GameplayMode::classic && !migrated.presentation.repair_guide &&
+                migrated.replay_length == ReplayLength::recent && migrated.motion == MotionMode::smooth,
+            "Legacy settings enabled repair guidance or longer recordings");
+    {
+        std::ofstream output(path);
+        output << "version=12\nexperience=reimagined\n";
+    }
+    migrated = load_native_options(path);
+    require(migrated.gameplay == GameplayMode::modern && migrated.presentation.repair_guide,
+            "Lost previous repair guide preference");
+    using swiv3d::GroundControls;
+    using swiv3d::HelicopterControls;
+    require(helicopter_controls(migrated) == HelicopterControls::standard, "Migration enabled camera flight");
+    require(!migrated.controller.invert_right_y, "Migration inverted the camera");
+    migrated.controller.helicopter = HelicopterControls::camera;
+    for (auto mode : {GameplayMode::modern, GameplayMode::arcade}) {
+        set_gameplay(migrated, mode);
+        require(helicopter_controls(migrated) == HelicopterControls::camera, "Camera flight disabled");
+        require(ground_controls(migrated) == GroundControls::camera, "Drive missed camera steering");
+    }
+    migrated.controller.ground = GroundControls::vehicle;
+    save_native_options(path, migrated);
+    require(helicopter_controls(load_native_options(path)) == HelicopterControls::camera, "Camera flight lost");
+    require(ground_controls(load_native_options(path)) == GroundControls::vehicle, "Vehicle steering was lost");
+    set_gameplay(migrated, GameplayMode::classic);
+    require(helicopter_controls(migrated) == HelicopterControls::standard, "Classic enabled camera flight");
+    require(ground_controls(migrated) == GroundControls::drive, "Classic enabled orbit controls");
+    {
+        std::ofstream output(path);
+        output << "version=16\npad_bind_pause=none\npad_bind_abort=start\n";
+    }
+    const auto migrated_pad = load_native_options(path).controller;
+    require(migrated_pad.bindings[pad_pause_action] == PadControl::start &&
+            migrated_pad.bindings[pad_abort_action] == PadControl::none, "Start still aborts after migration");
     const auto unicode = directory / std::filesystem::u8path(u8"Preferences \u00e9\u4fdd") / "settings.ini";
     save_native_options(unicode, defaults);
     require(load_native_options(unicode).audio.effects == 100, "Native preferences lost a Unicode path");

@@ -10,6 +10,7 @@ KeyboardState PadInput::keys() const {
     return inputs_.keys(delivery());
 }
 void PadInput::release_input() {
+    pause_requested_ = pause_held_ = false;
     inputs_.reset(InputReset::wait_for_release);
     for (std::size_t index = 0; index < controls_.size(); ++index) {
         blocked_controls_[index] = blocked_controls_[index] || controls_[index];
@@ -43,11 +44,13 @@ void PadInput::dispatched() {
 
 void PadInput::clear() {
     inputs_.reset(InputReset::discard);
+    pause_requested_ = pause_held_ = false;
     controls_.fill(false);
     blocked_controls_.fill(false);
     wheel_ = false;
 }
 void PadInput::block_controls() {
+    pause_requested_ = pause_held_ = false;
     for (std::size_t index = 0; index < controls_.size(); ++index) {
         blocked_controls_[index] = blocked_controls_[index] || controls_[index];
     }
@@ -116,7 +119,9 @@ void PadInput::rebuild_pad() {
         for (std::size_t action = 0; action < retained_binding_count; ++action) {
             put(gameplay_bindings_[action], held(options_.bindings[action]));
         }
-        put(pause_scan, held(options_.bindings[pad_pause_action]));
+        const bool pause = held(options_.bindings[pad_pause_action]);
+        if (pause && !pause_held_) { pause_requested_ = true; }
+        pause_held_ = pause;
         put(0x01, held(options_.bindings[pad_abort_action]));
     } else if (input_mode_ != InputMode::text) {
         put(0x1c, held(PadControl::start));

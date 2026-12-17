@@ -354,15 +354,26 @@ void Combat::vehicle_control(const KeyboardState& keys, StickLayout layout, Grou
     flight.wheel_target = 0;
     auto axes = motion_axes(flight, layout);
     if (ground != GroundControls::classic) {
-        // Drive retains right-stick steering as a fallback. Aim reserves it for the primary.
-        if (axes[2] != 0 || ground == GroundControls::aim) {
+        // Only unassisted Drive uses the right stick as a steering fallback.
+        if (axes[2] != 0 || ground != GroundControls::drive) {
             axes[0] = axes[2];
         }
+    }
+    auto input = flight.axes;
+    if (ground == GroundControls::camera && state_.steering.heading >= 0) {
+        constexpr int full = 128, turn_gain = 16, half_turn = 256;
+        const int error = ((state_.steering.heading - w[13] + half_turn) & 511) - half_turn;
+        const int power = std::min(full, static_cast<int>(std::lround(std::hypot(input[0], input[1]))));
+        // Ease off the throttle during a sharp turn while retaining the vehicle's turn rate and momentum.
+        input[0] = std::clamp(error * turn_gain, -full, full);
+        input[1] = power * std::clamp(half_turn - std::abs(error), 0, full) / full;
+        axes[0] = 1;
+        axes[1] = 2;
     }
     const bool analog_turn = axes[0] != 0;
     const bool analog_move = axes[1] != 0;
     if (analog_turn) {
-        const int axis = flight.axes.at(axes[0] - 1);
+        const int axis = input.at(axes[0] - 1);
         if (ground == GroundControls::classic) {
             flight.wheel_target = shift(axis * 100, 8);
             w[13] += shift(axis * 10, 8);
@@ -383,7 +394,7 @@ void Combat::vehicle_control(const KeyboardState& keys, StickLayout layout, Grou
     const int thrust = flight.craft == CraftKind::land_speeder ? 210 : 130;
     const int acceleration = (keys[flight.bindings[2]] ? thrust : 0) - (keys[flight.bindings[3]] ? thrust : 0);
     if (analog_move) {
-        const int axis = flight.axes.at(axes[1] - 1);
+        const int axis = input.at(axes[1] - 1);
         flight.power += shift(axis * 260,8);
         if (flight.craft == CraftKind::buggy) { entity(state_.weapons.mounts[5]).words[14] -= shift(axis * 30,8); }
     } else {

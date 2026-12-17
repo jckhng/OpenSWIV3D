@@ -22,7 +22,8 @@ public:
            std::optional<CraftKind> initial_craft = std::nullopt, ModelBounds bounds = {},
            VisualEffect effect = {}, MuzzleFlash muzzle = {});
     void advance(const KeyboardState& keys, StickLayout layout = StickLayout::pilot,
-                 GroundControls ground = GroundControls::classic);
+                 GroundControls ground = GroundControls::classic, TurretInput turret = {},
+                 std::optional<int> chase_yaw = std::nullopt);
     void apply_cheat(int action);
     void checkpoint(StateArchive& archive);
 
@@ -43,7 +44,10 @@ private:
     void pickup(EntityState& actor);
     bool can_give(int grant);
     void give(int grant);
-    void primary(EntityState& player, int aim);
+    struct PrimaryAim { int yaw = 0, pitch = 0; };
+    void update_ground_view(const EntityState& player, TurretInput input, GroundControls ground, int chase_yaw);
+    PrimaryAim assisted_aim(const EntityState& player, TurretInput input, int right, int direction, bool firing);
+    void primary(EntityState& player, PrimaryAim aim);
     void weapon_controls(const KeyboardState& keys);
     void select_weapon(int selection);
     void special_update();

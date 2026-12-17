@@ -2,6 +2,7 @@
 #include "edition.hpp"
 #include "entity_index.hpp"
 #include "ground_effects.hpp"
+#include "flight.hpp"
 #include "overlay_surface.hpp"
 #include "visibility.hpp"
 #include "terrain_sampling.hpp"
@@ -389,17 +390,24 @@ public:
                 position = {steady.x + (position.x - steady.x) * amount,
                             steady.y + (position.y - steady.y) * amount,
                             steady.z + (position.z - steady.z) * amount};
-                float clearance = 0;
-                const int x = static_cast<int>(position.x * 256), z = static_cast<int>(position.z * 256);
-                for (auto offset : {MapPoint{0, 0}, MapPoint{30000, 0}, MapPoint{-30000, 0},
-                                    MapPoint{0, 30000}, MapPoint{0, -30000}}) {
-                    const int terrain = height_(x + offset.x, z + offset.z);
-                    const auto raised = static_cast<float>(
-                        effect_height(shift(x + offset.x, 8), shift(terrain, 8), shift(z + offset.z, 8)));
-                    clearance = std::max(clearance, std::max(terrain / 256.0f, raised));
-                }
-                position.y = std::max(position.y, clearance + 120.0f);
             }
+        }
+        const auto& orbit = state.orbit;
+        const bool ground_view = ground_vehicle(state.flight.craft) &&
+                                 (orbit.yaw || orbit.pitch || state.steering.aligning);
+        const bool orbiting = !retained_->hold_position && (state.camera_flight || ground_view);
+        if (orbiting) { orbit_camera(position, at, player, state); }
+        if (!retained_->hold_position && (orbiting || presentation_.camera_motion != full_presentation_intensity)) {
+            float clearance = 0;
+            const int x = static_cast<int>(position.x * 256), z = static_cast<int>(position.z * 256);
+            for (auto offset : {MapPoint{0, 0}, MapPoint{30000, 0}, MapPoint{-30000, 0},
+                                MapPoint{0, 30000}, MapPoint{0, -30000}}) {
+                const int terrain = height_(x + offset.x, z + offset.z);
+                const auto raised = static_cast<float>(
+                    effect_height(shift(x + offset.x, 8), shift(terrain, 8), shift(z + offset.z, 8)));
+                clearance = std::max(clearance, std::max(terrain / 256.0f, raised));
+            }
+            position.y = std::max(position.y, clearance + 120.0f);
         }
         frame_.camera_position = {position.x, position.y, position.z};
         frame_.camera_target = {at.x, at.y, at.z};
@@ -447,6 +455,7 @@ public:
             }
             draw_combat_effects(frame_, *effects_, view, *visibility_assets_);
         }
+        if (state_.arcade.turret.target != no_entity) { retained_->lock = target_; }
         target_marker(target_, retained_->lock, 0);
         target_marker(objective_, retained_->objective, 16);
         std::copy(retained_->lock.begin(), retained_->lock.end(), frame_.target_markers.begin());
@@ -456,6 +465,33 @@ public:
     }
 
 private:
+    // Rotate the interpolated view around the player without disturbing chase tracking.
+    static void orbit_camera(Vector& position, Vector& at, const EntityState& player, const MissionState& state) {
+        const auto& view = state.orbit;
+        const auto& steering = state.steering;
+        constexpr double radians = 2 * pi / CameraOrbit::turn;
+        const double base = std::atan2(at.x - position.x, at.z - position.z);
+        const double facing = state.camera_flight ? view.yaw * radians :
+                              steering.aligning ? steering.heading * CameraOrbit::scale * radians :
+                                                  base + view.offset(view.yaw) * radians;
+        const double tilt = view.offset(view.pitch) * radians;
+        const double sx = std::sin(base), sz = std::cos(base);
+        const double tx = std::sin(facing), tz = std::cos(facing);
+        const double sp = std::sin(tilt), cp = std::cos(tilt);
+        const auto& w = player.words;
+        const Vector pivot{w[7] / 256.0f, w[8] / 256.0f, w[9] / 256.0f};
+        const auto rotate = [&](Vector& point) {
+            const double dx = point.x - pivot.x, dy = point.y - pivot.y, dz = point.z - pivot.z;
+            const double right = dx * sz - dz * sx, forward = dx * sx + dz * sz;
+            const double depth = forward * cp + dy * sp;
+            point.x = static_cast<float>(pivot.x + right * tz + depth * tx);
+            point.y = static_cast<float>(pivot.y + dy * cp - forward * sp);
+            point.z = static_cast<float>(pivot.z - right * tx + depth * tz);
+        };
+        rotate(position);
+        rotate(at);
+    }
+
     void rotor_wash(EffectsView& view) const {
         constexpr int unit = 256, world_mask = 32768 * unit - 1;
         constexpr int fade_height = 200, cycle_ticks = 32;
@@ -1387,6 +1423,11 @@ private:
         };
         const EntityIndex entities(state_);
         const auto& player = entities.at(state_.player)->words;
+        // The original scan still drives objective priority, independently of the Arcade sight.
+        const bool assisted = state_.rules == RuleSet::arcade &&
+                              (state_.flight.craft == CraftKind::buggy || state_.camera_flight ||
+                               state_.arcade.turret.target != no_entity);
+        const int sight = assisted ? state_.arcade.turret.target : player[22];
         const int cell_x = shift(player[7], 17), cell_z = shift(player[9], 17);
         const auto component = [&](int field, int angle) { return field == 0 ? sine(angle) : cosine(angle); };
         for (int gz = cell_z - object_radius_; gz <= cell_z + object_radius_; ++gz) {
@@ -1458,11 +1499,11 @@ private:
                     if (center_x <= -horizontal_limit || center_x >= horizontal_limit || center_y <= -vertical_limit || center_y >= vertical_limit) {
                         continue;
                     }
-                    if (player[22] != state_.player) {
+                    if (player[22] != state_.player || actor_slot == sight) {
                         const std::array<int, 3> marker{(screen_center_x + center_x) * static_cast<int>(image_width) / frame_width_,
                                                        (screen_center_y - center_y) * static_cast<int>(image_height) / frame_height_,
                                                        std::clamp(shift(center_depth, 6) - 11, 0, 15)};
-                        if (actor_slot == player[22]) { target_ = marker; }
+                        if (actor_slot == sight && sight != state_.player) { target_ = marker; }
                         if (!state_.objective_targets.empty() && actor_slot == state_.objective_targets.front().entity) { objective_ = marker; }
                     }
                     // Stagger distant model swaps across a grove without changing their positions.

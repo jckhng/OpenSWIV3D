@@ -4,6 +4,22 @@
 #include <cmath>
 #include <stdexcept>
 
+namespace swiv3d {
+namespace {
+constexpr int pan_speed = 8;
+constexpr int attitude_unit = 256;
+constexpr int attitude_per_view_unit = attitude_unit / CameraOrbit::scale;
+}
+
+void CameraOrbit::pan(int right, int forward) {
+    constexpr int tilt_speed = 2;
+    const int next = offset(yaw) + right * pan_speed;
+    yaw = ((next + turn / 2) & (turn - 1)) - turn / 2;
+    pitch = std::clamp(offset(pitch) - std::clamp(forward, -128, 128) * tilt_speed, min_pitch, max_pitch);
+    wait = progress = 0;
+}
+}
+
 namespace swiv3d::detail {
 namespace {
 
@@ -93,7 +109,7 @@ void body(std::array<std::int32_t, 27>& w, FlightState& flight,
 }
 
 void control(EntityState& player, FlightState& flight, const KeyboardState& keys, const EntityState& target,
-             StickLayout layout) {
+             StickLayout layout, std::optional<int> camera_yaw = std::nullopt) {
     auto& w = player.words;
     const auto held = [&](Binding binding) { return keys.at(flight.bindings[binding]); };
     int pitch = 0;
@@ -108,7 +124,7 @@ void control(EntityState& player, FlightState& flight, const KeyboardState& keys
         if (held(forward)) { pitch += pitch_input; }
         if (held(backward)) { pitch -= pitch_input; }
     }
-    if (held(slide)) {
+    if (!camera_yaw && held(slide)) {
         if (analog(0)) { bank = axis(0) * 7; }
         else {
             if (held(left)) { bank -= strafe_input; }
@@ -120,7 +136,19 @@ void control(EntityState& player, FlightState& flight, const KeyboardState& keys
             if (held(strafe_left)) { bank -= strafe_input; }
             if (held(strafe_right)) { bank += strafe_input; }
         }
-        if (analog(0)) {
+        if (camera_yaw) {
+            // Follow the view by the shortest arc. Turning alone must not induce lateral thrust.
+            constexpr int circle = 512 * attitude_unit, max_turn = pan_speed * attitude_unit;
+            const int desired = *camera_yaw * attitude_per_view_unit;
+            const int error = ((desired - (flight.attitude[0] & (circle - 1)) + circle / 2) & (circle - 1)) - circle / 2;
+            turn = std::abs(error) < attitude_unit ? error : std::clamp(error / 4, -max_turn, max_turn);
+
+            // Body physics applies this acceleration using the new nose heading next tick.
+            const int angle = shift(desired, 8) - shift(add(flight.attitude[0], turn), 8);
+            const int forward_force = pitch;
+            pitch = (forward_force * cosine(angle) - bank * sine(angle)) / attitude_unit;
+            bank = (forward_force * sine(angle) + bank * cosine(angle)) / attitude_unit;
+        } else if (analog(0)) {
             turn += axis(0) * 8;
             bank += shift(axis(0) * 800, 8);
         } else {
@@ -166,9 +194,26 @@ void move_aircraft(EntityState& actor, int clearance,
     body(actor.words, scratch, height, clearance);
 }
 
+int helicopter_view(MissionState& state, int heading, const KeyboardState& keys, TurretInput input) {
+    auto& view = state.orbit;
+    if (!state.camera_flight || input.reset) {
+        view = {(((heading + 256) & 511) - 256) * CameraOrbit::scale};
+    }
+    if (!input.reset) {
+        const auto& flight = state.flight;
+        int right_axis = flight.axes[2];
+        if (!right_axis) {
+            const int direction = keys.at(flight.bindings[right]) - keys.at(flight.bindings[left]);
+            right_axis = direction * (turn_input / (pan_speed * attitude_per_view_unit));
+        }
+        view.pan(right_axis, input.forward);
+    }
+    return ((shift(view.yaw, 7) - heading + 256) & 511) - 256;
+}
+
 void control_helicopter(EntityState& player, FlightState& flight, const KeyboardState& keys,
-                        const EntityState& target, StickLayout layout) {
-    control(player, flight, keys, target, layout);
+                        const EntityState& target, StickLayout layout, std::optional<int> camera_yaw) {
+    control(player, flight, keys, target, layout, camera_yaw);
 }
 
 void search_flight_target(MissionState& state) {

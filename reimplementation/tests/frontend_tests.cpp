@@ -43,8 +43,8 @@ std::vector<std::uint8_t> strings() {
         {9, {{1,"Music"},{10,"SWIV"},{11,"Classical"},{12,"Misc"},{13,"#"}}},
         {13, {{1,"Abort mission?"},{10,"Yes"},{11,"No"},{30,"Exit?"},{31,"Exit one?"},{32,"Exit two?"},{33,"Exit three?"}}},
         {200, {{0, "Rank"}, {1, "Rank two"}}},
-        {0x630000, {{0,"English"},{1,"#"}}},
-        {0x630002, {{0, "0"}}}
+        {0x630000, {{0,"English"},{1,"Francais"},{2,"Missing"},{3,"#"}}},
+        {0x630002, {{0, "000"}}}
     };
     for (int level = 2; level < 17; ++level) { groups[200][level] = "Mission " + std::to_string(level); }
     groups[200][17] = "#";
@@ -67,6 +67,11 @@ std::vector<std::uint8_t> strings() {
     std::copy(cheat_name.begin(),cheat_name.end(),keys.begin()+0x60);
     groups[1001][0] = keys;
     groups[1001][1] = keys;
+    const auto base = groups;
+    for (const auto& [group, rows] : base) {
+        if (group < 0x10000) { groups[group + 0x10000] = rows; }
+    }
+    groups[0x10002][12] = "Langue";
     std::vector<std::uint8_t> data((groups.size() + 1) * 8);
     std::size_t root = 0;
     for (const auto& group : groups) {
@@ -560,6 +565,31 @@ void test_unlocked_key_remapping() {
     require(found,"Unlocked remapping lost its controller record");
 }
 
+void test_imported_languages() {
+    std::vector<std::uint8_t> preferences(256);
+    put(preferences, 0, 10);
+    put(preferences, 4, 2000);
+    put(preferences, 8, UINT32_MAX);
+    put(preferences, 12, 0x5a0000fe);
+    put(preferences, 128, UINT32_MAX);
+    swiv3d::Frontend frontend(globals(), preferences);
+    for (auto scan : {0x1c,0x1e,0x1c,0x1c,0x01,0xd0,0x1c,0xd0,0xd0,0x1c}) { frontend.press(scan); }
+    require(frontend.state().phase == swiv3d::FrontendPhase::language_selection, "Language menu missing");
+    frontend.press(0xd0);
+    require(frontend.state().selection == 1, "Imported mask hid a translated language");
+    frontend.press(0xd0);
+    require(frontend.state().selection == 0, "Offered a label with missing translations");
+    frontend.press(0xd0);
+    frontend.press(0x1c);
+    require(frontend.state().language == 1, "Language selection failed");
+    auto saved = frontend.configuration_file();
+    require(saved[12] == 0xfe && saved[15] == 0x5a, "Imported preferences changed");
+    swiv3d::Frontend again(globals(), saved);
+    for (int i = 0; i < 4 && again.state().selection != 100; ++i) { again.press(0xd0); }
+    again.press(0x1c);
+    require(again.state().language == 1, "Pilot lost its language after reload");
+}
+
 void test_settings_entry() {
     using swiv3d::FrontendPhase;
     swiv3d::Frontend frontend(globals(),{});
@@ -935,6 +965,7 @@ int main(int argc, char** argv) {
         test_raw_editor_keys();
         test_cancel_confirmation_age();
         test_menu_action_feedback();
+        test_imported_languages();
         test_settings_entry();
         test_pilot_record_deletion();
         test_device_and_cheat_routes();

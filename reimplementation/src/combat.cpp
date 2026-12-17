@@ -1,4 +1,5 @@
 #include "combat.hpp"
+#include "pickup_types.hpp"
 #include "combat_jitter.hpp"
 #include "combat_math.hpp"
 #include "game_text.hpp"
@@ -110,6 +111,7 @@ EntityState& Combat::spawn(EntityState& parent, int flags, int health, int model
 }
 
 void Combat::retire(EntityState& actor) {
+    if (actor.slot == state_.arcade.turret.target) { state_.arcade.turret = {}; }
     actor.words[0] = no_entity;
     free_.push_back(actor.slot);
     state_.free_slot = free_.front();
@@ -255,7 +257,36 @@ void Combat::kill_player(EntityState& player) {
 
 void Combat::award(const EntityState& actor, int score) {
     const auto& owner = entity(entity(entity(actor.words[22]).words[23]).words[23]);
-    if ((owner.words[1] & 0x20c) == 0x204) { state_.score += score; }
+    if ((owner.words[1] & 0x20c) != 0x204) { return; }
+    if (state_.rules == RuleSet::original || state_.finish != FinishKind::none) {
+        state_.score += score;
+        return;
+    }
+
+    auto& run = state_.arcade;
+    run.chain = std::min(ArcadeState::maximum_chain, run.chain + 1);
+    run.remaining = ArcadeState::window;
+    // Each successive destruction adds a quarter of the base score, up to double.
+    state_.score += score + score * run.bonus_percent() / 100;
+    if (++run.credits < ArcadeState::drop_interval) { return; }
+    run.credits = 0;
+    constexpr int pool_reserve = 128;
+    const int health = entity(state_.player).words[2];
+    if (health <= 0 || health >= normal_health || free_.size() <= pool_reserve) { return; }
+
+    // Use a repair model already loaded by this level. Never generate a mission objective.
+    int model = -1;
+    for (const auto& item : state_.entities) {
+        const auto& w = item.words;
+        if (w[26] != static_cast<int>(Behavior::pickup) || w[21] < pickup_base + repair_small ||
+            w[21] > pickup_base + repair_overcharge) { continue; }
+        model = w[19];
+        if (w[21] == pickup_base + repair_small) { break; }
+    }
+    if (model >= 0) {
+        auto& drop = add_object(entity(actor.slot), 0x41, 1000, model, Behavior::arcade_repair);
+        drop.words[21] = pickup_base + repair_small;
+    }
 }
 
 EntityState& Combat::add_object(EntityState& actor, int flags, int health, int model, Behavior behavior) {
@@ -801,6 +832,7 @@ void Combat::update(EntityState& actor) {
     case Behavior::trailer_missile: mars_actor(actor); break;
     case Behavior::teleport: mars_actor(actor); break;
     case Behavior::pickup:
+    case Behavior::arcade_repair:
     case Behavior::secret_pickup: pickup(actor); break;
     case Behavior::mounted_weapon: {
         const auto& parent = entity(w[23]).words;
@@ -887,7 +919,10 @@ void Combat::collide(std::size_t index) {
             if (!push_only) {
                 aw[22] = bw[23]; bw[22] = aw[23];
                 const int damage = std::min({aw[2], bw[2], 100});
-                aw[2] -= damage; bw[2] -= damage;
+                const bool armour = state_.rules == RuleSet::arcade && ground_vehicle(state_.flight.craft);
+                const int reduced = damage - damage / 4;
+                aw[2] -= armour && a == state_.player ? reduced : damage;
+                bw[2] -= armour && b == state_.player ? reduced : damage;
                 aw[1] = (aw[1] | 0x20000) & 0x7ffff;
                 bw[1] = (bw[1] | 0x20000) & 0x7ffff;
             }
@@ -904,8 +939,10 @@ void Combat::collide(std::size_t index) {
     }
 }
 
-void Combat::advance(const KeyboardState& keys, StickLayout layout, GroundControls ground) {
+void Combat::advance(const KeyboardState& keys, StickLayout layout, GroundControls ground, TurretInput turret,
+                     std::optional<int> chase_yaw) {
     ++state_.game_counter;
+    if (state_.arcade.remaining > 0 && --state_.arcade.remaining == 0) { state_.arcade.chain = 0; }
     auto& player = entity(state_.player);
     const bool demo = player.words[26] == static_cast<int>(Behavior::demo_helicopter);
     std::vector<std::pair<std::size_t, int>> execution;
@@ -964,10 +1001,42 @@ void Combat::advance(const KeyboardState& keys, StickLayout layout, GroundContro
     if (layout != StickLayout::twin) {
         ground = GroundControls::classic;
     }
-    if (!demo && !state_.extracting && state_.finish != FinishKind::death && state_.flight.control == PlayerControl::normal) {
+    const bool controlled = !demo && !state_.extracting && state_.finish != FinishKind::death &&
+                            state_.flight.control == PlayerControl::normal;
+    const auto craft = state_.flight.craft;
+    const bool orbit_mode = ground == GroundControls::camera || ground == GroundControls::vehicle;
+    const bool ground_view = controlled && orbit_mode && ground_camera(craft, turret.scope);
+    const auto behavior = static_cast<Behavior>(player.words[26]);
+    const bool camera_flight = controlled && layout == StickLayout::twin && flight_camera(craft, turret) &&
+        (behavior == Behavior::helicopter || behavior == Behavior::hover);
+    const bool buggy_assist = controlled && craft == CraftKind::buggy &&
+                              (layout == StickLayout::pilot || ground == GroundControls::drive);
+    const bool assist = state_.rules == RuleSet::arcade && (buggy_assist || ground_view || camera_flight);
+    if (!assist || state_.camera_flight != camera_flight) { state_.arcade.turret = {}; }
+    if (state_.camera_flight && !camera_flight) { state_.orbit = {}; }
+    int aim = ground_aim(state_.flight, ground);
+    if (camera_flight) {
+        state_.steering = {};
+        aim = helicopter_view(state_, player.words[13], keys, turret);
+    } else if (ground_view || (assist && buggy_assist && layout == StickLayout::twin)) {
+        update_ground_view(player, turret, ground, chase_yaw.value_or(player.words[13]));
+    } else {
+        state_.orbit = {};
+        state_.steering = {};
+        if (orbit_mode) { ground = GroundControls::drive; }
+    }
+    state_.camera_flight = camera_flight;
+    if (controlled) {
         weapon_controls(keys);
-        if (keys[state_.flight.bindings[6]]) { primary(player, ground_aim(state_.flight, ground)); }
-        state_.weapons.primary_held = keys[state_.flight.bindings[6]] ? 1 : 0;
+        const bool firing = keys[state_.flight.bindings[6]];
+        PrimaryAim shot{aim, state_.gun_pitch};
+        if (assist) {
+            const bool twin = layout == StickLayout::twin;
+            shot = assisted_aim(player, twin ? turret : TurretInput{}, twin ? state_.flight.axes[2] : 0, aim, firing);
+            if (buggy_assist && twin && ground == GroundControls::drive) { ground = GroundControls::aim; }
+        }
+        if (firing) { primary(player, shot); }
+        state_.weapons.primary_held = firing ? 1 : 0;
     }
     if (state_.extracting && ground_vehicle(state_.flight.craft)) {
         finish_vehicle();
@@ -981,7 +1050,8 @@ void Combat::advance(const KeyboardState& keys, StickLayout layout, GroundContro
     } else if (!demo && state_.finish != FinishKind::death) {
         if (state_.flight.control == PlayerControl::normal &&
             (state_.flight.craft == CraftKind::helicopter || state_.flight.craft == CraftKind::hover)) {
-            control_helicopter(player, state_.flight, keys, entity(player.words[22]), layout);
+            control_helicopter(player, state_.flight, keys, entity(player.words[22]), layout,
+                               camera_flight ? std::optional<int>(state_.orbit.yaw) : std::nullopt);
         } else {
             vehicle_control(keys, layout, ground);
         }

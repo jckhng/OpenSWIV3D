@@ -54,7 +54,7 @@ TacticalMap::TacticalMap(const MissionState& state, std::vector<std::uint8_t> he
         }
         if (w[1] == 0) { continue; }
         const auto kind = static_cast<Behavior>(w[26]);
-        if (kind == Behavior::pickup && w[20] == 0 && survey.known(x, z)) {
+        if ((kind == Behavior::pickup || kind == Behavior::arcade_repair) && w[20] == 0 && survey.known(x, z)) {
             markers_.push_back({x, z, Symbol::pickup});
         } else if ((kind == Behavior::change_station || kind == Behavior::ski_station ||
                     kind == Behavior::skimmer_station || kind == Behavior::hover_station) &&

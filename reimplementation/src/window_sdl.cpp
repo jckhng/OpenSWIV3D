@@ -396,7 +396,10 @@ public:
     RenderBackend backend() const { return options_.renderer; }
     std::string graphics_driver() const { return driver_; }
 
-    bool take_native_menu_request() { return std::exchange(native_menu_requested_,false); }
+    bool take_native_menu_request() {
+        const bool pause = pad_.take_pause();
+        return std::exchange(native_menu_requested_, false) || pause;
+    }
     void release_input() {
         pad_.release_input();
         time_reset_ = true;

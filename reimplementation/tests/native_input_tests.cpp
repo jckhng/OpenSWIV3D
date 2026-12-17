@@ -1,3 +1,4 @@
+#include "../src/pad_input.hpp"
 #include "../src/native_input.hpp"
 #include "../src/controller_options.hpp"
 #include <iostream>
@@ -55,6 +56,29 @@ void test_queue() {
     require(input.keys(InputDelivery::menu)[0x1e] && !input.keys(InputDelivery::menu)[0x1c],
             "A context change lost keyboard type-ahead");
 }
+void test_pause() {
+    using namespace swiv3d::host;
+    NativeInput input;
+    ControllerOptions options;
+    PadInput pad(input, options);
+    pad.input_mode(InputMode::gameplay);
+    pad.control(PadControl::start, true);
+    require(pad.take_pause() && !pad.take_pause() && !pad.keys()[0x01], "Start missed pause or requested abort");
+    pad.release_input();
+    pad.input_mode(InputMode::menu);
+    require(!pad.keys()[0x1c], "Start accepted a menu item while held");
+    pad.control(PadControl::start, false);
+    pad.control(PadControl::start, true);
+    require(pad.keys()[0x1c] && !pad.take_pause(), "Start lost menu confirmation");
+    pad.clear();
+    pad.input_mode(InputMode::gameplay);
+    options.bindings[pad_pause_action] = PadControl::b_l2;
+    pad.control(PadControl::l2, true);
+    require(pad.take_pause(), "Combined pause binding missed its trigger");
+    pad.control(PadControl::b, true);
+    require(!pad.take_pause(), "Held pause binding fired twice");
+}
+
 void test_axes() {
     using namespace swiv3d::host;
     ControllerOptions settings;
@@ -89,6 +113,7 @@ int main() {
     try {
         test_queue();
         test_axes();
+        test_pause();
         std::cout << "Native input tests passed\n";
         return 0;
     } catch (const std::exception& error) {

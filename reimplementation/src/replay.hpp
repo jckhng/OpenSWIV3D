@@ -10,12 +10,14 @@ struct ReplayEvent {
     void checkpoint(StateArchive& archive);
 };
 
+enum class ReplayScope { recent, mission };
+
 class ReplayBuffer {
 public:
     void input(const KeyboardState& keys, const DeviceInput& devices);
-    void rendered(MissionSession& session, const KeyboardState& keys, int rate);
+    bool rendered(MissionSession& session, const KeyboardState& keys, int rate);
     void save(MissionSession& session, const std::filesystem::path& file,
-              const std::filesystem::path& settings) const;
+              const std::filesystem::path& settings, ReplayScope scope = ReplayScope::recent) const;
 
 private:
     struct Segment {
@@ -23,6 +25,10 @@ private:
         std::vector<ReplayEvent> events;
     };
     Segment previous_, current_;
+    std::vector<std::uint8_t> mission_start_;
+    std::vector<std::vector<std::uint8_t>> history_;
+    std::size_t history_bytes_ = 0;
+    bool overflow_ = false;
     std::size_t ticks_ = 0;
     const Mission* owner_ = nullptr;
 };

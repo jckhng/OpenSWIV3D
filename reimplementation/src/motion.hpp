@@ -2,6 +2,7 @@
 
 #include "mission_render.hpp"
 #include "entity_index.hpp"
+#include "flight.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,6 +63,19 @@ inline MissionState interpolate_motion(const MissionState& previous, const Missi
         if (actor != result.entities.end()) { actor->words[1] |= hit_flash_flag; }
     }
     if (current.tick - previous.tick != 1 || previous.player != current.player) { return result; }
+    const auto& before_view = previous.orbit;
+    auto& view = result.orbit;
+    const bool ground_view = ground_vehicle(current.flight.craft) &&
+                             previous.steering.aligning == current.steering.aligning;
+    if (previous.flight.craft == current.flight.craft && (ground_view || (previous.camera_flight && current.camera_flight))) {
+        const int yaw = before_view.offset(before_view.yaw), pitch = before_view.offset(before_view.pitch);
+        const auto delta = wrapped_difference(yaw, view.offset(view.yaw), CameraOrbit::turn);
+        // R3 resets immediately. Only blend ordinary stick motion and automatic return.
+        if (std::abs(delta) <= CameraOrbit::turn / 16) {
+            view = {yaw + static_cast<int>(std::lround(delta * fraction)),
+                    pitch + static_cast<int>(std::lround((view.offset(view.pitch) - pitch) * fraction))};
+        }
+    }
     constexpr std::int64_t world_period = 1 << 23;
     constexpr std::int64_t angle_period = 512;
     constexpr std::int64_t maximum_motion_per_tick = 256 * 256;

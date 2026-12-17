@@ -6,13 +6,24 @@
 namespace swiv3d {
 
 enum class StickLayout { pilot, twin };
-enum class GroundControls { classic, drive, aim };
+enum class HelicopterControls { standard, camera };
+enum class GroundControls { classic, drive, aim, vehicle, camera };
 
 enum class ControllerKind : std::uint32_t { keyboard = 1, mouse, joystick, gamepad, direct_input, creative };
 
 struct DeviceCapabilities {
     bool mouse = true;
     bool joystick = false;
+};
+
+// Earlier recordings only applied camera controls to the buggy and helicopter.
+enum class CameraScope { all, buggy_and_helicopter };
+
+struct TurretInput {
+    int forward = 0;
+    bool reset = false;
+    HelicopterControls helicopter = HelicopterControls::standard;
+    CameraScope scope = CameraScope::all;
 };
 
 // Original AXIS coordinates. Positive Y moves forward. Buttons use the original
@@ -25,6 +36,7 @@ struct DeviceInput {
     bool joystick_connected = false;
     StickLayout stick_layout = StickLayout::pilot;
     GroundControls ground = GroundControls::classic;
+    TurretInput turret;
 };
 
 }

@@ -1,5 +1,6 @@
 #include "suspend.hpp"
 #include "edition.hpp"
+#include "pickup_types.hpp"
 #include "state_types.hpp"
 #include "atomic_file.hpp"
 
@@ -11,7 +12,9 @@
 namespace swiv3d::detail {
 namespace {
 constexpr std::array<std::uint8_t, 8> suspend_magic{'O', 'S', 'W', 'I', 'V', 'S', 'U', 'S'};
-constexpr std::uint32_t suspend_version = 4;
+constexpr std::uint32_t arcade_version = 5, turret_version = 6, orbit_version = 7;
+constexpr std::uint32_t steering_version = 8, arcade_steering_version = 9;
+constexpr std::uint32_t helicopter_version = 10, arcade_helicopter_version = 11;
 constexpr std::uint64_t fingerprint_basis = UINT64_C(14695981039346656037);
 constexpr std::uint64_t fingerprint_prime = UINT64_C(1099511628211);
 
@@ -28,13 +31,13 @@ struct Dependency {
         archive(name, size, hash);
     }
 };
-Dependency dependency(const std::filesystem::path& path) {
-    return {path.filename().u8string(), std::filesystem::file_size(path), file_fingerprint(path)};
+Dependency dependency(const std::filesystem::path& path, const DiscFingerprint* disc) {
+    return {path.filename().u8string(), std::filesystem::file_size(path), disc ? disc->hash(path) : file_fingerprint(path)};
 }
-void verify(const Dependency& expected, const std::filesystem::path& path) {
+void verify(const Dependency& expected, const std::filesystem::path& path, const DiscFingerprint* disc = nullptr) {
     StateArchive::require(std::filesystem::is_regular_file(path) &&
                               std::filesystem::file_size(path) == expected.size &&
-                              file_fingerprint(path) == expected.hash,
+                              (disc ? disc->hash(path) : file_fingerprint(path)) == expected.hash,
                           "Suspend resource identity differs from the installed game");
 }
 std::filesystem::path level_path(const std::filesystem::path& game, const std::string& name) {
@@ -63,6 +66,24 @@ std::uint64_t file_fingerprint(const std::filesystem::path& path) {
     }
     StateArchive::require(input.eof(), "Cannot finish reading suspend dependency");
     return hash;
+}
+
+DiscFingerprint::DiscFingerprint(const std::filesystem::path& image)
+    : path_(std::filesystem::canonical(image)), size_(std::filesystem::file_size(path_)),
+      modified_(std::filesystem::last_write_time(path_)),
+      hash_(std::async(std::launch::async, file_fingerprint, path_)) {}
+
+bool DiscFingerprint::ready() const {
+    return hash_.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+std::uint64_t DiscFingerprint::hash(const std::filesystem::path& image) const {
+    const auto result = hash_.get();
+    if (std::filesystem::canonical(image) != path_ || std::filesystem::file_size(image) != size_ ||
+        std::filesystem::last_write_time(image) != modified_) {
+        return file_fingerprint(image);
+    }
+    return result;
 }
 
 void checkpoint_delta(StateArchive& archive, std::vector<std::uint8_t>& bytes,
@@ -113,7 +134,7 @@ void validate_suspended_mission(const MissionState& state) {
                                   !actors[actor.slot],
                               "Invalid suspended actor slot");
         StateArchive::require(actor.words[26] >= 0 &&
-                                  actor.words[26] <= static_cast<int>(Behavior::alien_projectile),
+                                  actor.words[26] <= static_cast<int>(state.rules == RuleSet::arcade ? Behavior::arcade_repair : Behavior::alien_projectile),
                               "Invalid suspended actor behavior");
         actors[actor.slot] = &actor;
     }
@@ -146,6 +167,39 @@ void validate_suspended_mission(const MissionState& state) {
             effects[slot] = true;
         }
     }
+}
+
+void ArcadeCheckpoint::observe(MissionSession& session, const std::filesystem::path& path,
+                               const std::filesystem::path& settings) {
+    if (session.rules != RuleSet::arcade) { return; }
+    const auto phase = session.frontend->state().phase;
+    if (!session.mission || session.mission.get() != owner_) {
+        *this = {};
+        owner_ = session.mission.get();
+    }
+    if (!owner_) { return; }
+    if (phase == FrontendPhase::mission_results) {
+        auto snapshot = std::move(snapshot_);
+        *this = {};
+        if (!snapshot.empty() && session.mission->state().finish == FinishKind::death) {
+            save_atomic_file(path, encode_suspend(session, snapshot, path, {settings}));
+        }
+        return;
+    }
+    if (phase != FrontendPhase::mission_request || !can_suspend(session) || ++frames_ < mission_tick_rate) {
+        return;
+    }
+    frames_ = 0;
+    const auto state = session.mission->state();
+    constexpr unsigned first = 10 * mission_tick_rate, interval = 30 * mission_tick_rate;
+    const unsigned due = snapshot_.empty() ? first : last_tick_ + interval;
+    if (state.tick < due || state.finish != FinishKind::none ||
+        state.flight.control != PlayerControl::normal || state.extracting) { return; }
+    const auto player = std::find_if(state.entities.begin(), state.entities.end(),
+                                    [&](const auto& actor) { return actor.slot == state.player; });
+    if (player == state.entities.end() || player->words[2] < normal_health / 2) { return; }
+    snapshot_ = capture_session(session);
+    last_tick_ = state.tick;
 }
 
 bool can_suspend(const MissionSession& session) {
@@ -183,7 +237,10 @@ std::vector<std::uint8_t> capture_session(MissionSession& session) {
 std::vector<std::uint8_t> encode_suspend(MissionSession& session, const std::vector<std::uint8_t>& snapshot,
                                          const std::filesystem::path& path,
                                          const std::vector<std::filesystem::path>& protected_files) {
-    StateArchive::require(can_suspend(session), "Enter a mission before suspending");
+    // A replay can wrap an earlier playable snapshot on the first results frame.
+    const bool results = session.mission && session.frontend &&
+                         session.frontend->state().phase == FrontendPhase::mission_results;
+    StateArchive::require(can_suspend(session) || results, "Enter a mission before suspending");
     const auto request = session.mission->request();
     std::vector<std::filesystem::path> sources{session.game / "GLOBAL.BD", session.game / "SOUNDS.BD",
                                                level_path(session.game, request.level_file)};
@@ -198,14 +255,15 @@ std::vector<std::uint8_t> encode_suspend(MissionSession& session, const std::vec
     validate_atomic_destination(path, protected_paths);
     std::vector<Dependency> resources;
     for (const auto& source : sources) {
-        resources.push_back(dependency(source));
+        const auto* disc = !music.empty() && source == music.back() ? session.disc.get() : nullptr;
+        resources.push_back(dependency(source, disc));
     }
     std::vector<std::uint8_t> payload;
     StateArchive archive(payload, StateMode::save);
     archive(resources);
     payload.insert(payload.end(), snapshot.begin(), snapshot.end());
     auto magic = suspend_magic;
-    auto version = suspend_version;
+    auto version = session.rules == RuleSet::arcade ? arcade_helicopter_version : helicopter_version;
     auto hash = state_fingerprint(payload);
     std::vector<std::uint8_t> file;
     StateArchive header(file, StateMode::save);
@@ -214,25 +272,28 @@ std::vector<std::uint8_t> encode_suspend(MissionSession& session, const std::vec
 }
 
 MissionSession resume_session(const MissionSession& current, const std::filesystem::path& path) {
-    auto restored = load_suspend(current.game, path, current.profile, current.cd_cue);
+    auto restored = load_suspend(current.game, path, current.profile, current.cd_cue, current.disc);
+    StateArchive::require(restored.rules == current.rules, "Save uses different gameplay rules");
     // A pack belongs to the current host, independent of the saved game.
     restored.asset_pack = current.asset_pack;
     return restored;
 }
 
 MissionSession load_suspend(const std::filesystem::path& game, const std::filesystem::path& path,
-                            const std::filesystem::path& profile, const std::filesystem::path& cd_cue) {
+                            const std::filesystem::path& profile, const std::filesystem::path& cd_cue,
+                            std::shared_ptr<const DiscFingerprint> disc) {
     StateArchive::require(std::filesystem::file_size(path) <= maximum_suspend_bytes,
                           "Suspend file exceeds its size limit");
     std::ifstream input(path, std::ios::binary);
     StateArchive::require(static_cast<bool>(input), "Cannot read suspended mission");
     std::vector<std::uint8_t> file{std::istreambuf_iterator<char>(input), {}};
     StateArchive::require(!input.bad(), "Cannot finish reading suspended mission");
-    return restore_session(game, std::move(file), profile, cd_cue);
+    return restore_session(game, std::move(file), profile, cd_cue, std::move(disc));
 }
 
 MissionSession restore_session(const std::filesystem::path& folder, std::vector<std::uint8_t> file,
-                               const std::filesystem::path& profile, const std::filesystem::path& cd_cue) {
+                               const std::filesystem::path& profile, const std::filesystem::path& cd_cue,
+                               std::shared_ptr<const DiscFingerprint> disc) {
     std::array<std::uint8_t, 8> magic{};
     std::uint32_t version = 0;
     std::uint64_t hash = 0;
@@ -240,7 +301,7 @@ MissionSession restore_session(const std::filesystem::path& folder, std::vector<
     StateArchive header(file, StateMode::load);
     header(magic, version, hash, payload);
     header.finish();
-    StateArchive::require(magic == suspend_magic && version >= 1 && version <= suspend_version,
+    StateArchive::require(magic == suspend_magic && version >= 1 && version <= arcade_helicopter_version,
                           "Unsupported mission suspend format");
     StateArchive::require(hash == state_fingerprint(payload), "Mission suspend checksum differs");
     StateArchive archive(payload, StateMode::load);
@@ -259,6 +320,9 @@ MissionSession restore_session(const std::filesystem::path& folder, std::vector<
         validate_atomic_destination(profile, {game / "SWIV.CFG"});
     }
     MissionSession session{Archive::open(game / "GLOBAL.BD")};
+    const bool arcade = (version >= arcade_version && version <= orbit_version) ||
+                        version == arcade_steering_version || version == arcade_helicopter_version;
+    session.rules = arcade ? RuleSet::arcade : RuleSet::original;
     session.game = game;
     session.profile = profile;
     session.frontend = std::make_unique<Frontend>(session.globals, configuration);
@@ -274,15 +338,20 @@ MissionSession restore_session(const std::filesystem::path& folder, std::vector<
         session.audio->open_music(session.cd_cue);
         const auto music = session.audio->dependencies();
         verify(resources[3], music.at(0));
-        verify(resources[4], music.at(1));
+        verify(resources[4], music.at(1), disc.get());
+        session.disc = std::move(disc);
     }
     archive(session.previous_keys, session.cd_timer, session.movies, session.frontend_playback,
             session.opening_movie, session.menu_updates, session.render_rate, session.movie_timing,
             session.clock, session.previous_state);
     session.frontend->checkpoint(archive);
     session.mission =
-        std::make_unique<Mission>(Archive::open(level), request, configuration, &session.globals);
-    session.mission->checkpoint(archive, session.globals);
+        std::make_unique<Mission>(Archive::open(level), request, configuration, &session.globals, session.rules);
+    const auto format = version >= helicopter_version ? ArcadeFormat::helicopter :
+                        version >= steering_version ? ArcadeFormat::steering :
+                        version >= orbit_version ? ArcadeFormat::orbit :
+                        version >= turret_version ? ArcadeFormat::turret : ArcadeFormat::streak;
+    session.mission->checkpoint(archive, session.globals, format);
     session.audio->checkpoint(archive);
     if (version >= 2) {
         session.mission->effects_checkpoint(archive);

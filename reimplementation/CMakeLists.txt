@@ -19,6 +19,7 @@ add_library(swiv3d_core
     src/bosses.cpp
     src/campaign.cpp
     src/cd_audio.cpp
+    src/buggy_assist.cpp
     src/combat.cpp
     src/combat_effects.cpp
     src/destruction.cpp
@@ -31,6 +32,7 @@ add_library(swiv3d_core
     src/game_text.cpp
     src/ground_effects.cpp
     src/hud.cpp
+    src/repair_guide.cpp
     src/input_script.cpp
     src/later_bosses.cpp
     src/lunar_actors.cpp
@@ -73,7 +75,7 @@ option(SWIV3D_SDL_HOST "Build the SDL2/OpenGL host" OFF)
 option(SWIV3D_GPU_TESTS "Build offscreen EGL/GLES renderer tests" OFF)
 
 add_executable(swiv3d_player src/player_main.cpp)
-add_library(swiv3d_native_options src/native_options.cpp src/native_menu.cpp src/tactical_map.cpp src/native_input.cpp src/controller_options.cpp src/pad_input.cpp)
+add_library(swiv3d_native_options src/native_options.cpp src/native_menu.cpp src/native_campaign.cpp src/tactical_map.cpp src/native_input.cpp src/controller_options.cpp src/pad_input.cpp)
 target_link_libraries(swiv3d_native_options PUBLIC swiv3d_core)
 target_compile_features(swiv3d_native_options PUBLIC cxx_std_17)
 target_include_directories(swiv3d_native_options PUBLIC include)

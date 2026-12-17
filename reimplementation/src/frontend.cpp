@@ -73,7 +73,6 @@ constexpr unsigned exit_prompt_count = 4;
 constexpr unsigned first_exit_prompt = 30;
 constexpr std::size_t grab_name_limit = 25;
 constexpr int default_grab_zoom = 96;
-constexpr int menu_move_sound = 6002, menu_action_sound = 6003, menu_slider_sound = 6004;
 constexpr std::uint32_t menu_confirmation_draws = 4;
 
 enum Scan : std::uint32_t {
@@ -324,6 +323,24 @@ public:
         return string_at(bytes, find(bytes, table, id));
     }
 
+    std::vector<GameLanguage> languages() const {
+        std::vector<GameLanguage> result;
+        const auto pages = text(character_page_group, 0, all_language_page);
+        for (unsigned id = 0; id < maximum_languages && id < pages.size(); ++id) {
+            const auto label = text(0, id, all_language_page);
+            if (label.empty() || label.front() == '#') { break; }
+            if (pages[id] != '0' && pages[id] != '1') { continue; }
+            // A language name alone does not guarantee an installed translation.
+            constexpr unsigned groups[]{0, 1, 2, 3, 7, key_labels_group, keyboard_group};
+            if (std::all_of(std::begin(groups), std::end(groups), [&](unsigned group) {
+                    return lookup(member(string_resource), 0, group + (id << 16)).has_value();
+                })) {
+                result.push_back({id, label});
+            }
+        }
+        return result;
+    }
+
     std::int32_t width(const std::string& text_value, std::uint32_t language) const {
         const auto pages = text(character_page_group, 0, all_language_page);
         if (language >= pages.size() || pages[language] < '0' || pages[language] > '1') {
@@ -344,7 +361,7 @@ public:
     }
 
 private:
-    static std::uint32_t find(const std::vector<std::uint8_t>& bytes, std::size_t table, std::uint32_t key) {
+    static std::optional<std::uint32_t> lookup(const std::vector<std::uint8_t>& bytes, std::size_t table, std::uint32_t key) {
         for (auto offset = table; offset + 8 <= bytes.size(); offset += 8) {
             const auto candidate = word(bytes, offset);
             if (candidate == key) {
@@ -354,6 +371,11 @@ private:
                 break;
             }
         }
+        return std::nullopt;
+    }
+
+    static std::uint32_t find(const std::vector<std::uint8_t>& bytes, std::size_t table, std::uint32_t key) {
+        if (auto offset = lookup(bytes, table, key)) { return *offset; }
         throw std::runtime_error("Missing frontend string key");
     }
 
@@ -630,7 +652,63 @@ public:
     std::vector<std::uint8_t> configuration() const { return profiles_.snapshot(); }
     std::vector<std::uint8_t> configuration_file() const { return profiles_.file(); }
 
+    std::vector<CampaignPilot> campaign_pilots() {
+        std::vector<CampaignPilot> pilots;
+        for (unsigned slot = 0; slot < pilot_count; ++slot) {
+            auto& record = profiles_.pilot(slot);
+            const auto level = record.get(pilot_level_offset);
+            if (!record.name().empty() && level != completed_campaign) {
+                pilots.push_back({slot, record.name(), level});
+            }
+        }
+        return pilots;
+    }
+
+    void create_campaign_pilot() {
+        if (state_.phase != FrontendPhase::pilot_selection) { throw std::runtime_error("Select a pilot first"); }
+        new_pilot();
+        controller_defaults(ControllerKind::keyboard);
+    }
+
+    std::vector<GameLanguage> languages() const { return resources_.languages(); }
+
+    void launch_campaign(unsigned slot, std::optional<unsigned> language) {
+        if (slot >= pilot_count || profiles_.pilot(slot).name().empty() ||
+            profiles_.pilot(slot).get(pilot_level_offset) == completed_campaign) {
+            throw std::runtime_error("No active campaign for this pilot");
+        }
+        state_.player = static_cast<int>(slot);
+        selected_pilot();
+        if (state_.phase != FrontendPhase::main_menu) {
+            throw std::runtime_error("Set up controls under Pilots");
+        }
+        apply_language(language);
+        start_sequence(profiles_.pilot(slot).get(pilot_level_offset) == 0 ? 1 : 2);
+    }
+
+    void launch_practice(unsigned level, std::optional<unsigned> language) {
+        // Practice uses a fresh profile and the selected mission's own inventory assignments.
+        create_campaign_pilot();
+        profiles_.pilot(state_.player).set_name("Practice");
+        selected_pilot();
+        apply_language(language);
+        constexpr unsigned initial_health = 400;
+        profiles_.checkpoint(state_.player, level).set(0x3c, initial_health);
+        start_sequence(2, level);
+    }
+
 private:
+    void apply_language(std::optional<unsigned> language) {
+        if (!language) { return; }
+        for (const auto& available : languages()) {
+            if (available.id == *language) {
+                // Native overrides affect this run, leaving the pilot's own choice intact.
+                state_.language = *language;
+                return;
+            }
+        }
+    }
+
     void mission_key(std::uint32_t scan) {
         switch (scan) {
         case escape:
@@ -1318,11 +1396,9 @@ private:
     void language_menu() {
         state_.phase = FrontendPhase::language_selection;
         border_start(); line(3);
-        const auto mask = profiles_.preferences().get(0x0c);
-        for (unsigned language = 0; language < 15; ++language) {
-            const auto label = resources_.text(0,language,all_language_page);
-            if (label.front() == '#') { break; }
-            if ((mask & (1U << language)) == 0) { add(label,language); }
+        // Some imported profiles hide translations still present on the disc.
+        for (const auto& language : languages()) {
+            add(language.label, language.id);
         }
         border_end(); menu_.select(static_cast<int>(state_.language)); menu_.ensure_selection();
     }
@@ -1417,8 +1493,15 @@ private:
         if (selection == 2) {
             const auto level = selected_level == missing ? profiles_.pilot(state_.player).get(pilot_level_offset) : selected_level;
             const auto& sequence = resources_.member(sequence_resource);
-            while (word(sequence, state_.sequence_offset) != 200 || word(sequence, state_.sequence_offset + 4) != level) {
+            while (state_.sequence_offset + sequence_record_bytes <= sequence.size()) {
+                if (word(sequence, state_.sequence_offset) == 200 &&
+                    word(sequence, state_.sequence_offset + 4) == level) {
+                    break;
+                }
                 state_.sequence_offset += sequence_record_bytes;
+            }
+            if (state_.sequence_offset + sequence_record_bytes > sequence.size()) {
+                throw std::runtime_error("Mission unavailable in this campaign");
             }
         }
         dispatch_sequence();
@@ -1544,6 +1627,11 @@ void Frontend::checkpoint(detail::StateArchive& archive) {
 }
 void Frontend::press(std::uint32_t scan, KeyShift shift) { impl_->press(scan, shift); }
 void Frontend::presented() { impl_->presented(); }
+std::vector<CampaignPilot> Frontend::campaign_pilots() { return impl_->campaign_pilots(); }
+void Frontend::create_campaign_pilot() { impl_->create_campaign_pilot(); }
+std::vector<GameLanguage> Frontend::languages() const { return impl_->languages(); }
+void Frontend::launch_campaign(unsigned slot, std::optional<unsigned> language) { impl_->launch_campaign(slot, language); }
+void Frontend::launch_practice(unsigned level, std::optional<unsigned> language) { impl_->launch_practice(level, language); }
 bool Frontend::accepts_queued_key(std::uint32_t scan) const { return impl_->accepts_queued_key(scan); }
 void Frontend::devices(DeviceCapabilities capabilities) { impl_->devices(capabilities); }
 int Frontend::take_cheat() { return impl_->take_cheat(); }

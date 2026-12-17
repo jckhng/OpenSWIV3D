@@ -27,6 +27,7 @@ private:
 #else
     PadSample pad_{};
     std::array<int, 3> axes_{};
+    int right_y_ = 0;
     bool sampled_ = false;
     int controller_ = -1;
     std::uint64_t next_probe_ = 0;

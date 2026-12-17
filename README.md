@@ -3,7 +3,11 @@
 OpenSWIV3D is an unofficial native reimplementation of the DOS version of
 SWIV 3D. It loads the game files from your own original installation.
 
-Version 0.1.0-alpha.9 is a Windows x64 testing prerelease.
+This branch contains **alpha.10 in development**. It adds Modern and Arcade
+modes, vehicle practice, native menus and a game language selector.
+For the published Windows build, see the [alpha.9 prerelease](https://github.com/jckhng/OpenSWIV3D/releases/tag/v0.1.0-alpha.9)
+and its [matching instructions](https://github.com/jckhng/OpenSWIV3D/blob/v0.1.0-alpha.9/README.md).
+
 The original 17-mission campaign is the primary target. Support for the
 25-mission **SWIV 3D Assault** campaign is **experimental**. Original graphics and
 timing are the defaults. See [BUILDING.md](BUILDING.md) for build instructions
@@ -63,21 +67,160 @@ Hold keypad minus or plus during play to resize the viewport.
 
 ## Native host options
 
-Press **Alt+N** or **Select/Back** on a controller to open the in-game menu
-on Windows or SDL2, including fullscreen. During a mission choose Settings.
-Navigate with arrows or the D-pad. Left/right adjusts, Enter/A selects and
-Esc/B goes back. Alt+N closes the menu. The Windows menu bar also offers
-Native > In-game options and individual mouse controls.
+Classic starts with the original menus. Modern and Arcade start at the
+native main menu. Press **Alt+N** or **Select/Back** at the original pilot
+selection or main menu to open it. Choose **Pilots / DOS menu** to return.
 
-Choose a graphics preset or adjust individual rows. The menu displays Custom
-when values differ from a preset.
+- **New campaign** opens name entry with Keyboard controls. Twin stick
+  works with this pilot. **Continue** lists active pilots and save slots.
+- **Practice** starts a mission with a temporary pilot. Choose Helicopter,
+  Buggy, Ski or Hovercraft. Assault also offers Land Speeder and Skimmer.
+  Practice leaves campaign pilots, manual saves and Arcade retries alone.
+- **Game mode** changes the rules. **Campaign** switches between two
+  configured editions in the same window. Each keeps its own preferences
+  and progress. The selected mode carries across the switch.
+
+To configure both editions for a session, run the player directly.
+
+```powershell
+.\swiv3d_player.exe 'D:\Games\SWIV' --frontend --native-menu --alternate-game 'D:\Games\SWIV 3D Assault'
+```
+
+Use `--cd-cue FILE` and `--alternate-cue FILE` for the respective discs.
+`--native-menu` and `--dos-menu` override the default starting menu.
+
+During a mission press **Start**, **Select/Back** or **Alt+N** to pause.
+Choose Controls, Graphics, Audio, Gameplay or Accessibility directly. From
+the main menu these pages are under **Settings**. Use arrows or the D-pad
+to navigate, left/right to adjust, Enter/A to select and Esc/B to go back.
+Settings apply and save immediately. Choose Resume or press Alt+N to play.
+The main menu runs the installation's demo in the background. Set
+**Accessibility > Camera motion** to zero to freeze it. The pause menu
+shows a still frame. Navigation sounds follow the master and effects levels.
+
+### Game language
+
+On the native main menu choose **Settings > Game language**. Left/right
+cycles through the translations in the selected edition. The override
+applies to campaigns started or continued from this menu and to practice.
+It leaves pilot preferences alone. Loading a save keeps its recorded language.
+Native menus remain in English.
+
+**Pilot default** uses the pilot's own language for campaigns. To set it,
+open **Pilots / DOS menu**, select the pilot and choose **Setup > Language**.
+The original and experimental Assault data sets tested here include English,
+French, German, Spanish, Italian, Polish, Czech and Portuguese. The game
+checks the installed text tables even when an imported configuration hides
+some languages. No configuration edits are required.
+
+**Graphics** and **Gameplay** are independent. You can use original graphics
+with Modern assists, or Enhanced Plus with Classic gameplay.
 
 | Graphics | Resolution | Motion | Range | Fog | Effects, lighting and scenery |
 | --- | --- | --- | --- | --- | --- |
 | Original | 320x400 | Original | 1x | Off | Original, lights off |
 | Enhanced | 1280x720 | Smooth | 1.5x | On | Low |
-| Enhanced Plus | 1280x720 | Smooth | 2x | On | High |
-| H700 | 640x480 | Smooth | 1x | Off | Original, lights off |
+| Enhanced Plus | 1280x720 | Smooth | 2x | Haze | High |
+| Handheld | 640x480 | Smooth | 1x | Off | Original, lights off |
+
+### Gameplay
+
+Choose **Game mode** on the main menu or **Gameplay > Mode** during play.
+
+| Mode | Rules and assists | Pilots and saves |
+| --- | --- | --- |
+| Classic (default) | Original rules and HUD | Shared with Modern |
+| Modern | Original combat rules, camera-relative ground steering and three optional HUD assists | Shared with Classic |
+| Arcade | Modern controls and HUD, camera-assisted targeting, destruction bonuses, ground armour and recovery saves | Separate for each edition |
+
+Switch between Classic and Modern during play. Enabling an assist in Classic
+selects Modern. Switching into or out of Arcade asks for confirmation,
+ends the active mission and reloads the pilot list. Save first to resume
+later. You may need to create a separate Arcade pilot.
+
+**Objective guide** adds the distance in map tiles to the target selected by
+the original compass. A gold diamond marks that target within 20 tiles.
+**Pickup markers** put white chevrons over nearby available items within 10
+tiles. Toggle each assist independently. Critical repair information takes
+priority over the objective distance.
+
+**Repair guide** points to supplies when you need them. Below 40%
+health a green cross on the radar points towards an active repair pickup.
+Below 20% the cross pulses and the HUD shows an approximate distance in
+map tiles. Set **Flashes** to zero to disable the pulse. A second cross
+marks the pickup on screen within 12 tiles. Guidance clears on recovery.
+
+Airborne vehicles get a direct bearing across map boundaries. Ground vehicles
+get a direction along a short route that avoids sharp height changes and
+damaging water. The route estimates terrain passability. Buildings, enemies
+and vehicle handling can still block it. The guide ignores hidden rewards
+and pickups already being collected.
+
+### Helicopter and hovercraft camera
+
+In Modern or Arcade with Twin stick, choose **Controls > Heli + hover > Camera**.
+The default is **Standard**. Classic and Pilot always use Standard.
+
+Pan and tilt with the right stick. The craft turns to face the view
+and the camera holds its direction when you release the stick. Push the
+left stick up to fly towards the view, down to back away, or sideways to
+strafe. Click R3 to centre the view on the nose and reset tilt unless R3
+has another binding. The radar and repair guide turn with the view.
+
+Primary fire follows the horizontal camera heading while the nose catches
+up. Tilt only changes the view. Arcade also assists primary fire against
+nearby visible targets in that direction. Specials keep their usual controls.
+
+### Ground steering
+
+Modern and Arcade default to **Controls > Ground > Camera** with Twin
+stick. This applies to the buggy, ski, Land Speeder and Skimmer.
+Pan or tilt with the right stick. When parked, the view stays where
+you leave it. Push up on the left stick to turn and drive towards that
+view. Push left or right to head towards that side of the screen. The
+vehicle keeps its turning rate and momentum. Hold the stick steady to keep
+your chosen course, even as the camera comes back behind the vehicle.
+Change stick direction or release and push again to pick a new course.
+
+Pull back to reverse. While moving, release the right stick to let the
+camera return after a short pause. Click R3 to recenter unless you have
+rebound it. Select **Vehicle** to steer relative to the vehicle while keeping
+the orbit camera. Modern retains the original primary fire direction.
+
+### Arcade rules
+
+With Camera or Vehicle ground controls, hold fire to select a nearby enemy
+or destructible objective in the
+direction you are looking. Pan to change targets. Keep firing while the
+camera returns and the turret can continue tracking the same target
+behind you. A ring marks the target and a dotted radar line with a
+diamond shows its bearing. With no target, primary fire follows your
+view horizontally. Release fire for a second to drop the lock.
+
+In the buggy, keyboard and Pilot use automatic selection ahead. **Drive + aim** and
+**Classic** keep manual control. Specials are unchanged.
+
+- Link scored destructions within three seconds. Each additional hit adds
+  25% to its score, up to double points from the fifth hit onwards.
+- Every fourth credited destruction can drop a small repair when damaged.
+  Drops require a repair model and spare object slots. Bonus repairs do
+  not count towards mission pickup or secret totals.
+- Ordinary supplies have 50% more pickup range. Objective items retain
+  their original range. Ground vehicles take up to 25% less collision
+  damage. Water and other environmental hazards still apply.
+- After ten seconds, Arcade can remember a position while you have control
+  and at least half health. It refreshes that position at most every 30
+  seconds. Defeat saves the latest eligible position to **Retry**.
+  Open **Save / Load** or **Continue > Load save slot**, select **Retry** with left/right and
+  choose **Load mission**. Check the preview first. If a run had no eligible
+  position, the previous retry file remains. Continue follows the original
+  campaign rules.
+
+Arcade uses an `arcade` subfolder for its pilot file, manual slots, retry
+checkpoint and replays. Each edition keeps its own settings. Classic and
+Modern cannot load Arcade snapshots, and vice versa.
+
+### Audio and display
 
 Graphics presets preserve audio, window, scaling, accessibility and controller
 choices. New installations use the **Balanced** mix with CD music at 10%,
@@ -114,7 +257,7 @@ Native Options enable a gradual, palette-matched fade toward the scene
 background. It starts halfway through the selected range and reaches the
 background before the far cutoff. Terrain, models, sprites and beams share
 the world-depth pass. HUD and menu overlays draw afterward. Fog defaults to
-Off, including the Original and H700 presets. **Haze** uses a softer distance
+Off, including the Original and Handheld presets. **Haze** uses a softer distance
 curve and staggers replacement model detail changes across groups of objects.
 
 **Terrain filter** controls textured terrain at enhanced resolutions. Point
@@ -138,7 +281,7 @@ compatible SDL2 controllers. Select Low or Original to disable these additions.
 
 Low draws up to 96 particles with a half-frame coverage budget. High draws up
 to 256 with a two-frame coverage budget. Both use distance
-culling and world-depth occlusion. New preferences and the Original/H700
+culling and world-depth occlusion. New preferences and the Original/Handheld
 presets select Original. Handheld frame times require device measurements.
 
 Native > Display > Lighting on Windows and the Lighting row in SDL2 Native
@@ -147,13 +290,13 @@ lights brighten nearby terrain and textured models using the scene's original
 palette shading. Low samples up to four lights and High samples up to twelve.
 Lights use a warm palette gain, with intensity
 controlled by the flash setting.
-Lighting defaults to Off, including the Original and H700 presets.
+Lighting defaults to Off, including the Original and Handheld presets.
 
 Native > Display > Scenery on Windows and the Scenery row in SDL2 Native
 Options select Original, Low or High. Low and High enable the built-in
 textured broadleaf and conifer trees with cutout foliage. Low uses
 simplified meshes. High switches to simpler meshes at distance. Original
-and H700 presets select Original.
+and Handheld presets select Original.
 
 External packs can replace model meshes, model texture tiles and flame/smoke
 effect frames. Select a directory with `--asset-pack DIRECTORY`, then choose
@@ -186,15 +329,16 @@ For an isolated preferences file, launch the player directly with
 
 ## Suspend a mission
 
-Press Alt+N or controller Select/Back during play and choose **Save slots**.
-From the frontend choose **Session**. Choose a slot with left/right.
+Choose **Save / Load** during play or **Continue > Load save slot** on
+the main menu. Choose a slot with left/right. **Save mission** lets you
+keep playing after saving.
 Occupied slots show a preview, level and elapsed mission time when compatible.
 **Suspend and quit** saves one slot and exits. **Load mission** restores it.
 **Restart mission** returns to the current mission's entry craft and inventory.
 Restart, overwriting a slot and replacing a live mission require confirmation.
 The original Pause key and pilot Continue action still work independently.
 
-The three files are suspend.os3, suspend-2.os3 and suspend-3.os3 beside
+The three manual files are suspend.os3, suspend-2.os3 and suspend-3.os3 beside
 settings.ini. Earlier suspend files remain in slot one. Windows uses
 %LOCALAPPDATA%\OpenSWIV3D and the handheld launcher uses userdata. Each
 successful suspend replaces the selected slot atomically. The snapshot includes the
@@ -204,11 +348,13 @@ The original Continue action reloads the pilot's mission checkpoint.
 
 Resume requires matching original game resources and, when CD music was
 active, the matching CUE/BIN pair. Unsupported, damaged or mismatched snapshots
-produce an error and preserve the running session. Save format version 4 adds
-destruction sites to version 3's combat lights and version 2's visual particles
-and RNG. Versions 1–3 load with empty histories for effects they did not store.
-Older builds cannot resume version 4 saves.
-Later builds may require a compatible format reader.
+produce an error and preserve the running session. The interactive player
+checks the CD image in the background. It reuses the result while the image
+path, size and modification time match. Restart after replacing disc files.
+This build writes version 10
+suspends for Classic and Modern and version 11 for Arcade. Both store the
+ground and flight camera state. Earlier versions 1–9 remain readable with
+their respective rules. Keep separate saves if you switch to an older build.
 
 ## SDL2 handheld development
 
@@ -221,11 +367,14 @@ driver compatibility and sustained performance remain unverified.
 Both hosts support the same in-game controls.
 Use up/down to select, left/right to adjust, A/Enter to activate and B/Escape to
 return. The screen provides audio levels, fullscreen, scaling, motion, resolution
-and draw distance, plus optional distance fog. The H700 preset targets handheld displays.
-Settings save on normal exit. Game clocks and audio pause while it is open.
+and draw distance, plus optional distance fog. The Handheld preset targets handheld displays.
+Mission clocks and gameplay audio pause while the menu is open.
 
-The Controller submenu configures each gameplay action, left/right stick
-deadzones and left X, left Y and right X inversion. Left/right cycles bindings, including None.
+The Controls submenu configures each gameplay action, left/right stick
+deadzones and independent inversion for both axes of each stick. Turn on
+**Controls > Invert look Y** to pull back to look up and push forward to
+look down on all camera-enabled vehicles. Left/right cycles bindings,
+including None.
 **Twin stick** is the default for XInput and SDL2 mapped controllers, including
 when the pilot uses Keyboard. Push the left stick forward or back to move,
 left or right to strafe. Turn the helicopter with the right stick.
@@ -237,12 +386,14 @@ left or right to strafe. Turn the helicopter with the right stick.
 | LB / RB | Previous / next weapon |
 | X / Y | Strafe left / right in flight. X brakes in Drive modes. |
 
-For the buggy, ski, Land Speeder and Skimmer, choose **Controller > Ground**
+For the buggy, ski, Land Speeder and Skimmer, choose **Controls > Ground**
 while using Twin stick.
 
-- **Drive** (default) steers and accelerates with the left stick. The right
-  stick also steers when the left stick is centred horizontally. Hold X to
-  brake even with the throttle open. This follows the Strafe left binding.
+- **Camera** (Modern and Arcade default) and **Vehicle** select
+  [ground steering](#ground-steering) on all four vehicles.
+- **Drive** (Classic default) steers and accelerates with the left stick.
+  The right stick also steers when the left stick is centred horizontally.
+  Hold X to brake in Drive, Camera or Vehicle. This follows Strafe left.
 - **Drive + aim** reserves right stick X for aiming primary fire up to 90
   degrees either side. The dotted line on the radar shows the offset.
   Release the stick to fire forward. Specials retain their original behavior.
@@ -257,10 +408,10 @@ pickups still on the map. Orange diamonds show the current objective group.
 B or Esc returns to pause. Discovery resets on mission load, restart or
 resume from a slot and does not change the save format.
 
-Choose **Controller > Stick layout > Pilot** for the original axis assignments,
+Choose **Controls > Stick layout > Pilot** for the original axis assignments,
 shoulder strafing and X/Y weapon cycling. Custom button mappings are preserved.
-Reset controls restores Twin stick. Normal exit saves settings
-version 11. Back up your settings before switching back to an older build.
+Reset controls restores Twin stick. Settings version 17 moves the old
+default Start binding from Abort to native pause. Back up your settings before switching back to an older build.
 
 ## Original game files
 
@@ -368,11 +519,25 @@ can cross water. The new vehicles, scripted scenes, station exchanges and
 final boss are still under development. Enhanced haze uses the campaign
 fog colours. A missing optional loss movie is skipped.
 
-## Replay recent play
+## Mission replays
 
-During a mission press Alt+N or Select/Back and choose **Save replay**.
-This replaces `last.osr` beside settings.ini with up to about a minute of
-recent uninterrupted gameplay. Save before leaving the mission.
+Open **Replays** during a mission. Use left/right on **Save replay**
+or **Watch replay** to choose the recording length, then Enter/A to save or
+watch. Both rows use the same selection. **Replays** on the main menu
+lists saved campaign and practice recordings for the active rules and edition.
+
+- **Last clip** is the default. Save replaces `last.osr` with up to about
+  one minute of recent play.
+- **Mission** saves the uninterrupted attempt so far as `mission-N.osr`
+  using the zero-based mission number.
+- **Auto full** also replaces that mission file when results appear, including
+  after a defeat. Copy any recording you want to keep before another attempt.
+
+Files go beside `settings.ini` or in its `arcade` subfolder. Restarting, loading a suspend or leaving
+recordable gameplay starts a new recording. The native pause menu preserves
+it. Save manually before quitting. Older input history is limited to 32 MiB.
+If the attempt exceeds that limit you can still save the last clip.
+
 **Watch replay** runs a silent, separate session and checks its final
 mission state. Press Esc or Select/Back to stop early. Resume to return
 to your live mission. The clip includes a snapshot with pilot data and

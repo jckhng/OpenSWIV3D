@@ -57,6 +57,18 @@ inline void checkpoint_fields(StateArchive& archive, GroundEffect& value) {
 inline void checkpoint_fields(StateArchive& archive, GroundEffects& value) {
     archive(value.records, value.active, value.free);
 }
+inline void checkpoint_fields(StateArchive& archive, BuggySteering& steering) {
+    archive(steering.heading, steering.stick, steering.aligning);
+    StateArchive::require(steering.heading >= (steering.aligning ? 0 : -1) && steering.heading < 512 &&
+                          steering.stick >= -256 && steering.stick <= 256, "Invalid buggy steering");
+}
+inline void checkpoint_fields(StateArchive& archive, CameraOrbit& view) {
+    archive(view.yaw, view.pitch, view.wait, view.progress);
+    StateArchive::require(view.yaw >= -CameraOrbit::turn / 2 && view.yaw < CameraOrbit::turn / 2 &&
+                          view.pitch >= CameraOrbit::min_pitch && view.pitch <= CameraOrbit::max_pitch &&
+                          view.wait >= 0 && view.wait <= CameraOrbit::delay &&
+                          view.progress >= 0 && view.progress < CameraOrbit::complete, "Invalid camera orbit");
+}
 inline void checkpoint_fields(StateArchive& archive, MissionState& value) {
     archive(value.camera_jump, value.boss_destroyed, value.boss_volley, value.node_range,
             value.object_direction, value.craft_set, value.water_flags, value.free_slot, value.player,

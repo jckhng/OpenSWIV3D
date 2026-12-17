@@ -1,4 +1,5 @@
 #include "../src/visibility.hpp"
+#include "../src/repair_guide.hpp"
 #include "../src/terrain_sampling.hpp"
 #include "../src/shadow.hpp"
 #include "../src/mission_render.hpp"
@@ -51,7 +52,64 @@ void shadow_edges() {
                 "Shadow left gaps or darkened its diagonal twice");
     }
 }
+void repair_navigation() {
+    MissionState state{};
+    EntityState player{};
+    player.words[2] = 199;
+    player.words[7] = player.words[9] = 32 * 256;
+    state.flight.control = PlayerControl::normal;
+    state.flight.craft = CraftKind::helicopter;
+    auto pickup = [](int slot, int x, int type) {
+        EntityState actor{};
+        actor.slot = slot;
+        auto& w = actor.words;
+        w[1] = 1;
+        w[7] = (64 * x + 32) * 256;
+        w[9] = 32 * 256;
+        w[21] = type;
+        w[26] = static_cast<int>(Behavior::pickup);
+        return actor;
+    };
+    state.entities = {pickup(1, 0, 1107), pickup(2, 511, 1100), pickup(3, 4, 1101)};
+    std::vector<std::uint8_t> heights(map_side * map_side), textures(heights.size(), 4);
+    RepairNavigator navigator;
+    const auto find = [&] { return navigator.locate(state, player, heights.data(), textures.data()); };
+    require(!find(), "Guide shown above 40 percent");
+    player.words[2] = 198;
+    const auto seam = find();
+    require(seam && seam->target == 2 && seam->dx == -64 && !seam->critical, "Wrong repair across map seam");
+    player.words[2] = 100;
+    require(!find().value().critical, "Premature critical warning");
+    player.words[2] = 99;
+    state.water_flags = 2;
+    textures[511] = 0;
+    state.flight.craft = CraftKind::buggy;
+    const auto dry = find();
+    require(dry && dry->target == 3 && dry->critical && dry->dx > 0 && dry->dz == 0, "Buggy routed into water");
+    state.flight.craft = CraftKind::skimmer;
+    require(find().value().target == 2, "Skimmer refused water");
+    state.entities[1].words[20] = 1;
+    require(find().value().target == 3, "Guide retained collected repair");
+    state.entities[2].words[26] = static_cast<int>(Behavior::none);
+    require(!find(), "Guide revealed hidden repair");
+    state.entities[2] = pickup(4, 1, 1102);
+    heights[1] = 100;
+    state.flight.craft = CraftKind::buggy;
+    std::fill(textures.begin() + 2, textures.end(), 0);
+    require(!find(), "Guide indicated an unreachable repair");
+    state.flight.craft = CraftKind::helicopter;
+    require(find().value().target == 4, "Missing overcharge pickup");
+    state.flight.control = PlayerControl::disabled;
+    require(!find(), "Guide shown during autopilot");
+    state.flight.control = PlayerControl::normal;
+    player.words[2] = 0;
+    require(!find(), "Guide shown after death");
+    player.words[2] = 496;
+    require(!find(), "Guide persisted after recovery");
+}
+
 void units() {
+    repair_navigation();
     shadow_edges();
     {
         const int near = terrain_reciprocal_scale / 256, far = terrain_reciprocal_scale / 1024;

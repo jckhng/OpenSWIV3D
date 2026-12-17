@@ -1,4 +1,5 @@
 #include "hud.hpp"
+#include "repair_guide.hpp"
 #include "alpha.hpp"
 #include "entity_index.hpp"
 
@@ -88,7 +89,7 @@ public:
         }
     }
 
-    void draw(int ground_aim) {
+    void draw(int ground_aim, const RepairGuide* guide) {
         frame_.world_pixels = frame_.pixels;
         const auto& player = entities_.at(state_.player)->words;
         if (player[26] == static_cast<int>(Behavior::alien_intro)) {
@@ -118,6 +119,16 @@ public:
         }
         frame_.stats_pixels = frame_.pixels;
         minimap(ground_aim);
+        if (state_.finish == FinishKind::none && state_.flight.control == PlayerControl::normal &&
+            player[2] > 0 && player[26] != static_cast<int>(Behavior::demo_helicopter)) {
+            if (options_.pickup_markers || options_.objective_guide) { navigation(guide); }
+            if (guide && options_.repair_guide) { repair_cue(*guide); }
+            if (state_.rules == RuleSet::arcade && state_.arcade.chain > 1) {
+                const auto bonus = state_.arcade.bonus_percent();
+                text(std::to_string(state_.arcade.chain) + " chain +" + std::to_string(bonus) + "%", 310,
+                     400 - 58 * options_.text_scale / full_presentation_intensity, Align::right, 145);
+            }
+        }
     }
 
     void debug_coordinates(int counter) const {
@@ -272,6 +283,16 @@ private:
             }
         }
         const int dx = sine(ground_aim), dz = cosine(ground_aim);
+        if (state_.arcade.turret.target != no_entity) {
+            const int x = 34 + shift(23 * dx, 8);
+            const int y = 55 - shift(38 * dz, 8);
+            for (int i = -3; i <= 3; ++i) {
+                const int h = 2 * (3 - std::abs(i));
+                for (int j = -h - 1; j <= h + 1; ++j) {
+                    presenter_.put(x + i, y + j, std::abs(j) >= h ? shadow : ink);
+                }
+            }
+        }
         for (int radius = 5; radius <= 19; radius += 2) {
             const int x = 34 + shift(radius * dx, 8);
             const int y = 55 - shift(shift(radius * dz, 8) * 427, 8);
@@ -282,11 +303,146 @@ private:
         }
     }
 
+    static int wrapped(int offset) { return ((offset + 16384) & 32767) - 16384; }
+
+    template<class Draw>
+    void world_marker(const EntityState& actor, Draw draw) const {
+        constexpr int lift = 60, projection_bias = 25;
+        const auto& target = actor.words;
+        const auto& view = frame_.view_transform;
+        const int dx = wrapped((target[7] >> 8) - view[0]), dy = (target[8] >> 8) + lift - view[1];
+        const int dz = wrapped((target[9] >> 8) - view[2]);
+        const auto dot = [&](int i) { return dx * view[i] + dy * view[i + 1] + dz * view[i + 2]; };
+        const int depth = shift(dot(9), 8) + projection_bias;
+        if (depth < 100) { return; }
+        const int width = frame_.size.width, height = frame_.size.height;
+        const int x = width / 2 - 1 + dot(3) / depth, y = height / 2 - 1 - dot(6) / depth;
+        if (x < 0 || x >= width || y < 0 || y >= height) { return; }
+        const int u = x * static_cast<int>(image_width) / width, v = y * static_cast<int>(image_height) / height;
+        // The radar is anchored to the 4:3 artwork, even on a widescreen display.
+        const int scale = options_.hud_scale;
+        const int left = x * static_cast<int>(image_width) / artwork_width(frame_.size);
+        const auto scaled = [scale](int value) { return value * scale / full_presentation_intensity; };
+        if (left < scaled(72) && v < scaled(124)) { return; }
+        if ((options_.objective_guide || options_.repair_guide) && left < scaled(140) &&
+            v >= scaled(104) && v < scaled(128) + 20 * options_.text_scale / full_presentation_intensity) {
+            return;
+        }
+        AlphaPresenter beacon(frame_.pixels, alpha_, AlphaDestination::ram, frame_.size, frame_.raster.get(),
+                              {options_.hud_scale, u, v, 0, 0, OverlayLayout::anchored});
+        draw(beacon, u, v);
+    }
+
+    void navigation(const RepairGuide* guide) const {
+        const auto& player = entities_.at(state_.player)->words;
+        constexpr int tile_size = 64, pickup_range = 10 * tile_size, objective_range = 20 * tile_size;
+        const auto distance_squared = [&](const EntityState& actor) {
+            const int dx = wrapped((actor.words[7] >> 8) - (player[7] >> 8));
+            const int dz = wrapped((actor.words[9] >> 8) - (player[9] >> 8));
+            return dx * dx + dz * dz;
+        };
+        const auto& palette = frame_.palette;
+        int low = 1000, high = -1, gold = -1000;
+        std::uint8_t shadow = 0, white = 0, yellow = 0;
+        for (unsigned i = 0; i < palette_bytes; i += 3) {
+            const int r = palette[i], g = palette[i + 1], b = palette[i + 2];
+            const auto index = static_cast<std::uint8_t>(i / 3);
+            if (r + g + b < low) { low = r + g + b; shadow = index; }
+            if (r + g + b > high) { high = r + g + b; white = index; }
+            if (r + g - b > gold) { gold = r + g - b; yellow = index; }
+        }
+        if (options_.pickup_markers) {
+            for (const auto& actor : state_.entities) {
+                const auto kind = static_cast<Behavior>(actor.words[26]);
+                if (kind != Behavior::pickup && kind != Behavior::secret_pickup && kind != Behavior::arcade_repair) { continue; }
+                if (actor.words[1] == 0 || actor.words[20] != 0 || (actor.words[1] & 0x2000) ||
+                    (guide && actor.slot == guide->target) || distance_squared(actor) > pickup_range * pickup_range) { continue; }
+                world_marker(actor, [&](const AlphaPresenter& surface, int x, int y) {
+                    for (int i = -3; i <= 3; ++i) {
+                        const int row = y - 2 * std::abs(i);
+                        for (int j = -2; j <= 2; ++j) {
+                            surface.put(x + i, row + j, std::abs(j) == 2 ? shadow : white);
+                        }
+                    }
+                });
+            }
+        }
+        if (!options_.objective_guide || state_.objective_targets.empty()) { return; }
+        // Follow the same active target as the original dial, including priority changes.
+        const auto& goal = *entities_.at(state_.objective_targets.front().entity);
+        if ((goal.words[1] & 0x2000) == 0 || (guide && guide->target == goal.slot)) { return; }
+        const int squared = distance_squared(goal);
+        if (!guide || !guide->critical) {
+            const int tiles = static_cast<int>(std::ceil(std::sqrt(squared) / tile_size));
+            const int y = 116 * options_.hud_scale / full_presentation_intensity;
+            text("Goal " + std::to_string(tiles) + (tiles == 1 ? " tile" : " tiles"), 5, y, Align::left, 130);
+        }
+        if (squared > objective_range * objective_range) { return; }
+        world_marker(goal, [&](const AlphaPresenter& surface, int x, int y) {
+            for (int i = -5; i <= 5; ++i) {
+                const int delta = 2 * (5 - std::abs(i));
+                for (int j = -2; j <= 2; ++j) {
+                    const auto colour = std::abs(j) == 2 ? shadow : yellow;
+                    surface.put(x + i, y + delta + j, colour);
+                    surface.put(x + i, y - delta + j, colour);
+                }
+            }
+        });
+    }
+
+    int radar_heading(int nose) const {
+        return (state_.camera_flight ? state_.orbit.yaw / CameraOrbit::scale : nose) & 508;
+    }
+
+    void repair_cue(const RepairGuide& guide) const {
+        const auto& player = entities_.at(state_.player)->words;
+        const auto& palette = frame_.palette;
+        int green = -1000, dark = 1000, light = -1;
+        std::uint8_t ink = 0, outline = 0, highlight = 0;
+        for (unsigned i = 0; i < palette_bytes; i += 3) {
+            const int r = palette[i], g = palette[i + 1], b = palette[i + 2];
+            // Some terrain palettes have bright yellow but only muted greens.
+            const int score = g + 4 * (g - std::max(r, b));
+            if (score > green) { green = score; ink = static_cast<std::uint8_t>(i / 3); }
+            if (r + g + b < dark) { dark = r + g + b; outline = static_cast<std::uint8_t>(i / 3); }
+            if (std::min({r, g, b}) > light) {
+                light = std::min({r, g, b});
+                highlight = static_cast<std::uint8_t>(i / 3);
+            }
+        }
+        const int yaw = radar_heading(player[13]);
+        const double length = std::max(1.0, std::hypot(guide.dx, guide.dz));
+        const double right = (guide.dx * cosine(yaw) - guide.dz * sine(yaw)) / (256 * length);
+        const double ahead = (guide.dx * sine(yaw) + guide.dz * cosine(yaw)) / (256 * length);
+        const bool pulse = guide.critical && options_.flashes > 0 && state_.tick % mission_tick_rate < mission_tick_rate / 2;
+        const auto cross = [&](const AlphaPresenter& surface, int cx, int cy) {
+            for (int y = -8; y <= 8; ++y) {
+                for (int x = -5; x <= 5; ++x) {
+                    const int u = std::abs(x), v = std::abs(y);
+                    if (u > 3 && v > 5) { continue; }
+                    const bool rim = (u <= 2 && v <= 7) || (u <= 4 && v <= 3);
+                    const bool fill = (u <= 1 && v <= 5) || (u <= 3 && v <= 2);
+                    const bool lit = pulse && (u == 0 || v == 0);
+                    surface.put(cx + x, cy + y, !rim ? outline : fill && !lit ? ink : highlight);
+                }
+            }
+        };
+        cross(presenter_, 34 + static_cast<int>(std::lround(17 * right)),
+              55 - static_cast<int>(std::lround(28 * ahead)));
+        if (guide.critical) {
+            const int y = 116 * options_.hud_scale / full_presentation_intensity;
+            text(std::to_string(guide.tiles) + (guide.tiles == 1 ? " tile" : " tiles"), 5, y, Align::left, 85);
+        }
+
+        constexpr int beacon_tiles = 12;
+        if (guide.tiles <= beacon_tiles) { world_marker(*entities_.at(guide.target), cross); }
+    }
+
     void minimap(int ground_aim) {
         const auto& player = entities_.at(state_.player)->words;
         const int heading = hud_objective_heading(state_);
         frame_.objective_heading = heading;
-        const int yaw = player[13] & 508;
+        const int yaw = radar_heading(player[13]);
         const int s = sine(yaw), c = cosine(yaw);
         const int step_x = shift(s * -154, 8), step_z = shift(c * -154, 8);
         const int start_x = step_x * -55 + shift(player[7], 7);
@@ -350,7 +506,10 @@ private:
             pair(x + 32, 51 - y, colour);
             pair(x + 32, 53 - y, colour);
         }
-        if (ground_aim != 0) {
+        const auto& turret = state_.arcade.turret;
+        if (turret.target != no_entity || turret.bearing != 0) {
+            aim_line(turret.bearing);
+        } else if (ground_aim != 0) {
             aim_line(ground_aim);
         }
         const auto direction = shift(-yaw, 2);
@@ -404,8 +563,8 @@ int hud_objective_heading(const MissionState& state) {
 void draw_initial_hud(MissionFrame& frame, const Archive& globals, const FrontendState& request,
                       const MissionState& state, const std::vector<std::uint8_t>& map,
                       const std::vector<std::uint8_t>& alpha, const std::vector<std::uint8_t>& palette,
-                      MapMarkers markers, PresentationOptions options, int ground_aim) {
-    Hud(frame, globals, request, state, map, alpha, palette, markers, options).draw(ground_aim);
+                      MapMarkers markers, PresentationOptions options, int ground_aim, const RepairGuide* guide) {
+    Hud(frame, globals, request, state, map, alpha, palette, markers, options).draw(ground_aim, guide);
 }
 
 void draw_debug_coordinates(MissionFrame& frame, const Archive& globals, const MissionState& state,

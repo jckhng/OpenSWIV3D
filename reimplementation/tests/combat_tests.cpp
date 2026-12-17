@@ -39,6 +39,62 @@ struct World {
     }
 };
 
+void test_arcade() {
+    using namespace swiv3d;
+    for (const auto rules : {RuleSet::original, RuleSet::arcade}) {
+        const bool arcade = rules == RuleSet::arcade;
+        World world;
+        world.state.rules = rules;
+        world.state.entities.front().words[2] = 200;
+        auto& repair = world.add(2999, Behavior::pickup, 0x41, 100);
+        repair.words[21] = 1100;
+        repair.words[7] += 120 * 256;
+        for (int slot = 2998; slot >= 2995; --slot) {
+            world.add(slot, Behavior::pose, 1, 0).words[22] = world.state.player;
+        }
+        auto simulation = world.simulation();
+        simulation.advance({});
+        require((world.state.entities[1].words[20] != 0) == arcade, "Incorrect pickup radius");
+        const auto drops = std::count_if(world.state.entities.begin(), world.state.entities.end(),
+            [](const auto& e) { return e.words[26] == static_cast<int>(Behavior::arcade_repair); });
+        require(drops == (arcade ? 1 : 0), "Incorrect destruction repair drop");
+        require(world.state.score == (arcade ? 73 + 91 + 109 + 127 : 4 * 73), "Incorrect streak bonus");
+        for (int i = 0; i < ArcadeState::window; ++i) { simulation.advance({}); }
+        require(world.state.arcade.chain == 0, "Expired streak persisted");
+    }
+    for (const auto craft : {CraftKind::buggy, CraftKind::helicopter}) {
+        for (const auto rules : {RuleSet::arcade, RuleSet::original}) {
+            World collision;
+            collision.state.rules = rules;
+            collision.state.flight.craft = craft;
+            // Hold both bodies still until collision resolution.
+            collision.state.entities.front().words[1] |= 0x80000;
+            collision.add(2999, Behavior::wheel, 0x80003, 100);
+            if (craft == CraftKind::buggy) {
+                for (int i = 0; i < 4; ++i) {
+                    collision.add(2998 - i, Behavior::wheel, 0x80040, 0);
+                    collision.state.weapons.mounts[3 + i] = 2998 - i;
+                }
+            }
+            collision.simulation().advance({});
+            const int loss = rules == RuleSet::arcade && craft == CraftKind::buggy ? 75 : 100;
+            require(collision.state.entities.front().words[2] == 496 - loss &&
+                    collision.state.entities[1].words[2] == 0, "Armour affected the wrong actor or rules");
+        }
+    }
+    World bonus;
+    bonus.state.rules = RuleSet::arcade;
+    bonus.state.entities.front().words[2] = 200;
+    auto& item = bonus.add(2999, Behavior::arcade_repair, 0x441, 10).words;
+    item[21] = 1100;
+    item[20] = 1;
+    item[5] = 11;
+    item[22] = item[23] = 3000;
+    bonus.simulation().advance({});
+    require(bonus.state.entities.front().words[2] == 249 && bonus.state.weapons.collected == 0 &&
+            bonus.state.weapons.secrets == 0, "Bonus repair altered mission totals");
+}
+
 void test_direction_scratch_alias() {
     World world;
     world.state.object_direction = {65536, 3};
@@ -959,6 +1015,235 @@ void test_partial_ground_steering() {
     }
 }
 
+void test_camera_drive(swiv3d::CraftKind craft) {
+    using namespace swiv3d;
+    for (auto rules : {RuleSet::original, RuleSet::arcade}) {
+        World world;
+        auto& state = world.state;
+        state.rules = rules;
+        state.flight.craft = craft;
+        state.entities.front().words[1] |= 0x80000;
+        const int wheels = craft == CraftKind::buggy ? 4 : craft == CraftKind::ski ? 3 : 0;
+        for (int i = 0; i < wheels; ++i) {
+            world.add(2999 - i, Behavior::wheel, 0x80040, 0);
+            state.weapons.mounts[3 + i] = 2999 - i;
+        }
+        auto simulation = world.simulation();
+        auto& player = state.entities.front().words;
+        const auto drive = [&](int x, int y, int pan, int ticks) {
+            state.flight.axes = {x, y, pan};
+            for (int i = 0; i < ticks; ++i) {
+                simulation.advance({}, StickLayout::twin, GroundControls::camera);
+            }
+        };
+        if (craft != CraftKind::buggy) {
+            state.flight.axes[2] = 128;
+            simulation.advance({}, StickLayout::twin, GroundControls::camera,
+                               {0, false, HelicopterControls::standard, CameraScope::buggy_and_helicopter});
+            require(player[13] == 5 && !state.orbit.yaw, "Older replay lost right-stick steering");
+            player[13] = state.flight.attitude[0] = 0;
+        }
+        drive(0, 0, 128, 16);
+        require(player[13] == 0, "Looking right steered the vehicle");
+        player[10] = 2800;
+        drive(0, 128, 0, 8);
+        require(state.steering.aligning && state.steering.heading == 128 && player[13] == 40,
+                "Camera or chassis snapped when starting from a parked orbit");
+        drive(0, 128, 0, 77);
+        require(player[13] == 128, "Forward failed to hold the panned heading");
+        drive(0, 0, 0, 1);
+        drive(-128, 0, 0, 110);
+        require(player[13] == 0 && state.flight.power > 0, "Holding left circled or failed to accelerate");
+        drive(-128, 3, 0, 4);
+        require(state.steering.heading == 0, "Small stick jitter changed the chosen heading");
+        drive(0, -128, 0, 1);
+        require(state.steering.heading == -1 && player[13] == 0, "Reverse turned the vehicle");
+        drive(0, 0, 128, 8);
+        drive(0, 128, 0, 3);
+        drive(0, 128, -128, 1);
+        require(!state.steering.aligning && state.steering.heading == 64 && state.orbit.yaw > 0,
+                "Manual pan did not interrupt alignment while preserving direction");
+        simulation.advance({}, StickLayout::twin, GroundControls::vehicle);
+        require(state.steering.heading == -1, "Vehicle steering retained automatic steering");
+        state.flight.control = PlayerControl::disabled;
+        simulation.advance({}, StickLayout::twin, GroundControls::camera);
+        require(!state.orbit.yaw && state.steering.heading == -1, "Orbit survived vehicle handoff");
+    }
+}
+
+void test_camera_flight(swiv3d::CraftKind craft) {
+    using namespace swiv3d;
+    for (auto rules : {RuleSet::original, RuleSet::arcade}) {
+        World world;
+        auto& state = world.state;
+        state.rules = rules;
+        state.flight.craft = craft;
+        if (craft == CraftKind::hover) { state.entities.front().words[26] = static_cast<int>(Behavior::hover); }
+        auto simulation = world.simulation();
+        auto& player = state.entities.front().words;
+        const auto fly = [&](int x, int y, int pan, int ticks, int tilt = 0) {
+            state.flight.axes = {x, y, pan};
+            for (int i = 0; i < ticks; ++i) {
+                simulation.advance({}, StickLayout::twin, GroundControls::aim, {tilt, false, HelicopterControls::camera});
+            }
+        };
+        fly(0, 0, 128, 16, 128);
+        require(state.camera_flight && state.orbit.yaw == 128 * CameraOrbit::scale &&
+                state.orbit.pitch == CameraOrbit::min_pitch, "Camera did not pan and clamp tilt");
+        require(player[13] > 0 && player[13] < 128 && !player[10] && !player[12], "Pan snapped or moved helicopter");
+        fly(0, 128, 0, 1);
+        require(player[14] < 0 && player[15] > 0, "Forward ignored camera lead");
+        fly(0, 128, 0, 35);
+        require(player[13] == 128 && player[10] > 0 && std::abs(player[12]) < player[10] / 4,
+                "Forward missed the held view");
+        fly(128, 0, 0, 35);
+        require(player[12] < 0 && player[13] == 128, "Strafe changed heading or moved backwards on screen");
+        fly(0, 0, 128, 18);
+        require(state.orbit.yaw < 0 && player[13] > 220, "Camera reversed at yaw wrap");
+        simulation.advance({}, StickLayout::twin, GroundControls::drive, {0, true, HelicopterControls::camera});
+        require(!state.orbit.pitch && (state.orbit.yaw / CameraOrbit::scale & 511) == (player[13] & 511),
+                "R3 failed to centre the camera");
+        simulation.advance({});
+        require(!state.camera_flight && !state.orbit.yaw && !state.orbit.pitch, "Camera survived disconnect");
+    }
+}
+
+void test_camera_aim(swiv3d::CraftKind craft) {
+    using namespace swiv3d;
+    for (auto rules : {RuleSet::original, RuleSet::arcade}) {
+        World world;
+        auto& state = world.state;
+        state.rules = rules;
+        state.flight.craft = craft;
+        if (craft == CraftKind::hover) { state.entities.front().words[26] = static_cast<int>(Behavior::hover); }
+        state.entities.front().words[1] |= 0x80000;
+        auto& tank = world.add(2999, Behavior::tank, 0x81003, 100);
+        tank.words[7] += 160 * 256;
+        tank.words[9] += 240 * 256;
+        auto simulation = world.simulation();
+        KeyboardState keys{};
+        keys[0x39] = true;
+        state.flight.axes[2] = 128;
+        for (int tick = 0; tick < 3; ++tick) {
+            simulation.advance(keys, StickLayout::twin, GroundControls::camera, {0, false, HelicopterControls::camera});
+        }
+        const bool arcade = rules == RuleSet::arcade;
+        const auto& lock = state.arcade.turret;
+        require(state.shots == 2 && state.entities.back().words[13] == (arcade ? 48 : 24),
+                "Camera flight lost primary direction or timing");
+        require(lock.target == (arcade ? 2999 : no_entity) && lock.bearing == (arcade ? 24 : 0),
+                "Flight lock or view-relative radar bearing changed");
+    }
+}
+
+void test_buggy_assist() {
+    using namespace swiv3d;
+    World world;
+    auto& state = world.state;
+    state.rules = RuleSet::arcade;
+    state.flight.craft = CraftKind::buggy;
+    state.entities.front().words[1] |= 0x80000;
+    for (int i = 0; i < 4; ++i) {
+        world.add(2999 - i, Behavior::wheel, 0x80040, 0);
+        state.weapons.mounts[3 + i] = 2999 - i;
+    }
+    auto& tank = world.add(2995, Behavior::tank, 0x81003, 100);
+    tank.words[7] += 160 * 256;
+    tank.words[8] += 40 * 256;
+    tank.words[9] += 240 * 256;
+    world.add(2994, Behavior::pose, 0x84001, 10).words[9] += 120 * 256;
+    world.add(2993, Behavior::tank, 0x81003, 100).words[7] += 240 * 256;
+    world.add(2992, Behavior::boat, 0x81003, 100).words[9] = (64 - 240) * 256 & 0x7fffff;
+    auto simulation = world.simulation();
+    KeyboardState keys{};
+    keys[0x39] = true;
+    for (int tick = 0; tick < 3; ++tick) {
+        simulation.advance(keys, StickLayout::twin, GroundControls::drive);
+    }
+    require(state.shots == 2, "Assist changed the primary burst");
+    const auto& shot = state.entities.back().words;
+    require(shot[13] == 48 && shot[14] == 11, "Arcade buggy missed the off-axis tank");
+    const auto& lock = state.arcade.turret;
+    require(lock.target == 2995, "Auto selection preferred scenery");
+    auto& hull = state.entities.front().words[13];
+    const auto drive = [&](int right, TurretInput input = {}) {
+        state.flight.axes[2] = right;
+        // Isolate camera motion from AI and collisions after checking the initial burst.
+        state.flight.control_ticks = 0;
+        simulation.advance(keys, StickLayout::twin, GroundControls::drive, input);
+    };
+    for (auto& actor : state.entities) {
+        if (actor.words[26] == static_cast<int>(Behavior::bullet)) { actor.words[1] = 0x80040; }
+    }
+    const auto& view = state.orbit;
+    const auto pan = [&](int axis, int ticks) {
+        for (int i = 0; i < ticks; ++i) { drive(axis); }
+    };
+    drive(128);
+    require(hull == 0 && lock.target == 2995, "One tick of camera pan snapped to a side target");
+    pan(128, 15);
+    require(hull == 0 && lock.target == 2993 && lock.bearing == 128, "Side aim steered the buggy");
+    state.entities.front().words[10] = 100;
+    pan(0, 60);
+    require(view.yaw == CameraOrbit::turn / 4 && !view.progress, "Stationary view drifted forward");
+    pan(128, 16);
+    require(lock.target == 2992 && std::abs(lock.bearing) == 256, "Rear selection missed a wrapped target");
+    state.entities.front().words[10] = -3300;
+    pan(0, CameraOrbit::delay);
+    require(view.yaw == -CameraOrbit::turn / 2 && !view.progress, "Camera moved before release delay");
+    pan(0, 8);
+    require(view.progress > 0 && view.offset(view.yaw) < 0, "Moving camera did not ease back");
+    pan(0, 8);
+    require(!view.yaw && hull == 0 && lock.target == 2992, "Reverse return lost the rear lock or turned the buggy");
+    state.entities.front().words[10] = 700;
+    pan(128, 16);
+    pan(0, CameraOrbit::delay + 16);
+    require(view.progress > 0 && view.offset(view.yaw) > 0, "Slow return was as fast as full speed");
+    const int partial = view.offset(view.yaw);
+    state.entities.front().words[10] = 0;
+    pan(0, 10);
+    require(view.yaw == partial && view.progress == 0, "Stopping did not hold the current view");
+    drive(-128);
+    require(view.yaw < partial && view.yaw > 0, "Resuming orbit jumped to the original offset");
+    for (int tick = 0; tick < 32; ++tick) { drive(0, {-128}); }
+    require(view.pitch == CameraOrbit::max_pitch, "Camera tilt exceeded its limit");
+    drive(0, {0, true});
+    require(!view.yaw && !view.pitch, "R3 failed to recenter");
+    require(lock.target == 2995, "Reset failed to return to automatic aim");
+    hull = 256;
+    drive(0);
+    require(lock.target == 2995 && lock.bearing == -208, "Passing a target broke the lock");
+    // Remove the fixture before the first burst reaches it. It has no AI patrol nodes.
+    state.entities[5].words[1] |= 0x40;
+    state.entities[5].words[2] = 0;
+    drive(0);
+    require(lock.target == 2992, "Destroyed target blocked reacquisition");
+    keys.fill(false);
+    pan(0, TurretState::grace_ticks);
+    require(lock.target == no_entity, "Released fire retained the lock indefinitely");
+    hull = 0;
+    pan(-128, 16);
+    require(lock.target == no_entity, "Looking around acquired a target without firing");
+    keys[0x39] = true;
+    drive(0);
+    require(lock.target == no_entity && lock.bearing == -128, "Free aim ignored the parked view");
+    pan(128, 32);
+    simulation.advance(keys, StickLayout::twin, GroundControls::aim);
+    require(lock.target == no_entity && !lock.bearing && !view.yaw, "Manual mode retained assist");
+    pan(128, 16);
+    state.flight.control = PlayerControl::disabled;
+    drive(128);
+    require(lock.target == no_entity && !view.yaw, "Disabled buggy kept its lock or orbit");
+    state.flight.control = PlayerControl::normal;
+    auto ridge = detail::Combat(state, [](int x, int) { return x >= 120 * 256 ? 200 * 256 : 0; },
+                                [](std::uint32_t) { return std::vector<std::uint8_t>(32); });
+    for (int tick = 0; tick < 16; ++tick) {
+        state.flight.control_ticks = 0;
+        ridge.advance(keys, StickLayout::twin, GroundControls::drive);
+    }
+    require(lock.target == no_entity && lock.bearing == 128, "Assisted aim saw through a ridge");
+}
+
 void test_ground_sticks() {
     using namespace swiv3d;
     for (auto craft : {CraftKind::buggy, CraftKind::ski}) {
@@ -1279,6 +1564,7 @@ void test_offscreen_node_release() {
 
 int main() {
     try {
+        test_arcade();
         test_direction_scratch_alias();
         test_alien_boss();
         test_alien_landings();
@@ -1325,6 +1611,15 @@ int main() {
         test_ground_and_hover_mounts();
         test_analog_ground_controls();
         test_partial_ground_steering();
+        for (auto craft : {swiv3d::CraftKind::buggy, swiv3d::CraftKind::ski, swiv3d::CraftKind::land_speeder,
+                           swiv3d::CraftKind::skimmer}) {
+            test_camera_drive(craft);
+        }
+        for (auto craft : {swiv3d::CraftKind::helicopter, swiv3d::CraftKind::hover}) {
+            test_camera_flight(craft);
+            test_camera_aim(craft);
+        }
+        test_buggy_assist();
         test_ground_sticks();
         test_booster_and_glider();
         test_airborne_reacquisition_delay();

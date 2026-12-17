@@ -1,6 +1,7 @@
 #include "combat.hpp"
 #include "combat_math.hpp"
 #include "primary_patterns.hpp"
+#include "pickup_types.hpp"
 #include "game_text.hpp"
 
 #include <stdexcept>
@@ -10,10 +11,6 @@ namespace {
 
 using namespace combat_math;
 
-constexpr int pickup_base = 1000;
-constexpr int repair_small = 100;
-constexpr int repair_large = 101;
-constexpr int repair_overcharge = 102;
 constexpr int shield_pickup = 107;
 constexpr int rocket_buddy_pickup = 105;
 constexpr int rocket_buddy_model = 851;
@@ -24,8 +21,8 @@ constexpr int bomber_buddy_pickup = 108;
 constexpr int primary_upgrade = 110;
 constexpr int objective_grant_base = 4000;
 constexpr int objective_grant_count = 10;
-constexpr int normal_health = 496;
 constexpr int pickup_radius_squared = 10000;
+constexpr int arcade_radius_squared = 150 * 150;
 constexpr int scan_radius_squared = 6000000;
 constexpr int tether_airborne = 130;
 constexpr int tether_ground = 70;
@@ -165,7 +162,10 @@ void Combat::pickup(EntityState& actor) {
         const auto& target = entity(w[22]).words;
         const int dx = shift(w[7] - target[7], 8), dz = shift(w[9] - target[9], 8);
         state_.object_direction = {dx, dz};
-        if (dx * dx + dz * dz >= pickup_radius_squared || !can_give(grant)) { return; }
+        const bool assisted = state_.rules == RuleSet::arcade && (w[1] & 0x2000) == 0 &&
+                              grant >= 0 && grant < objective_grant_base;
+        const int radius_squared = assisted ? arcade_radius_squared : pickup_radius_squared;
+        if (dx * dx + dz * dz >= radius_squared || !can_give(grant)) { return; }
         if ((target[1] & mounted_flags) == 0 && ((grant >= 0 && grant < 20) || (grant >= 100 && grant <= 108) ||
                                                (grant >= primary_upgrade && grant <= primary_upgrade + 3))) {
             const int colour = grant < 20 ? 0x1000 : grant >= primary_upgrade ? 0x100 : 0x400;
@@ -205,6 +205,7 @@ void Combat::pickup(EntityState& actor) {
     if (w[5] >= collection_complete) { return; }
     w[1] = 0;
     give(grant);
+    if (static_cast<Behavior>(w[26]) == Behavior::arcade_repair) { return; }
     if (static_cast<Behavior>(w[26]) == Behavior::secret_pickup) { ++state_.weapons.secrets; }
     else { ++state_.weapons.collected; }
     check_objective(actor);
@@ -220,7 +221,7 @@ void Combat::reveal_pickup(EntityState& actor) {
     result.words[21] = actor.words[21];
 }
 
-void Combat::primary(EntityState& player, int aim) {
+void Combat::primary(EntityState& player, PrimaryAim aim) {
     if (state_.weapons.primary_level < 0 || state_.weapons.primary_level > 19) {
         throw std::runtime_error("Invalid primary gun level");
     }
@@ -232,8 +233,8 @@ void Combat::primary(EntityState& player, int aim) {
         const auto behavior = shot.kind == 2 ? Behavior::falling_bullet : shot.kind > 2 ? Behavior::homing_bullet : Behavior::bullet;
         auto& bullet = spawn(player, projectile_flags, shot.damage, models[shot.kind], behavior);
         bullet.words[5] = lifetimes[shot.kind];
-        bullet.words[13] = player.words[13] + aim + shot.yaw;
-        bullet.words[14] = state_.gun_pitch + shot.pitch;
+        bullet.words[13] = player.words[13] + aim.yaw + shot.yaw;
+        bullet.words[14] = aim.pitch + shot.pitch;
         if (shot.kind < 3) {
             const auto v = rotate(bullet, {{shot.sideways,shot.vertical,shot.speed}});
             std::copy(v.begin(), v.end(), bullet.words.begin() + 10);

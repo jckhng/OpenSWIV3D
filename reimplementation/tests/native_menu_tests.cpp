@@ -1,4 +1,7 @@
-#include "../src/native_menu.hpp"
+#include "../src/native_campaign.hpp"
+#include "../src/menu_scene.hpp"
+#include "../src/menu_sounds.hpp"
+#include "../src/input_script.hpp"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -55,6 +58,12 @@ void test_map() {
     NativeMenu menu;
     NativeOptions options;
     menu.open({true, true});
+    for (int row = 0; row < 2; ++row) {
+        KeyboardState down{};
+        down[0xd0] = true;
+        menu.update(down, options);
+        menu.update({}, options);
+    }
     menu.show_map(std::move(map));
     KeyboardState keys{};
     keys[0x01] = true;
@@ -64,8 +73,129 @@ void test_map() {
     require(menu.update(keys, options) == NativeMenuChange::map, "Map did not restore pause selection");
 }
 
+void test_navigation() {
+    using namespace swiv3d;
+    using namespace swiv3d::host;
+    using Change = NativeMenuChange;
+    NativeMenu menu;
+    NativeOptions options;
+    const auto press = [&](unsigned scan) {
+        KeyboardState keys{};
+        keys[scan] = true;
+        const auto result = menu.update(keys, options);
+        menu.update({}, options);
+        return result;
+    };
+    const auto down = [&](int rows) {
+        for (int i = 0; i < rows; ++i) { press(0xd0); }
+    };
+    constexpr unsigned accept = 0x1c, cancel = 0x01, up = 0xc8, right = 0xcd;
+    SessionActions home;
+    home.home = home.switch_campaign = true;
+    home.pilots = {{"Pilot", "Mission 3", 6}};
+    home.vehicles = {{"Buggy", "Terran 3", 2}, {"Ski", "Arctic 1", 5}};
+    home.recordings = {{"last", "Practice", 8}};
+    menu.open(home);
+    press(accept);
+    require(press(accept) == Change::continue_campaign && menu.choice() == 6, "Continue used the row as a pilot ID");
+    press(cancel);
+    down(1);
+    require(press(accept) == Change::new_campaign, "New campaign unavailable");
+    down(1);
+    press(accept);
+    down(1);
+    require(press(accept) == Change::practice && menu.choice() == 5, "Practice used the row as a level ID");
+    press(cancel);
+    down(1);
+    require(press(right) == Change::settings && options.gameplay == GameplayMode::modern, "Live mode switch failed");
+    press(right);
+    press(accept);
+    require(options.gameplay == GameplayMode::modern, "Arcade opt-in was not cancelled by default");
+    down(1);
+    require(press(accept) == Change::none, "Offered an absent campaign");
+    home.languages = {{0, "English"}, {3, "Other"}};
+    menu.open(home);
+    down(6);
+    press(accept);
+    down(5);
+    require(menu.take_sound() == menu_move_sound, "No movement cue");
+    require(press(right) == Change::settings && options.game_language == 0, "English selection lost");
+    require(menu.take_sound() == menu_slider_sound && !menu.take_sound(), "Adjustment cue repeated or missing");
+    require(press(right) == Change::settings && options.game_language == 3, "Non-contiguous language ID lost");
+    require(press(accept) == Change::settings && !options.game_language, "Pilot default lost");
+    home.alternate = "Other edition";
+    menu.open(home);
+    down(4);
+    require(press(right) == Change::edition, "Campaign selection failed");
+    down(3);
+    press(accept);
+    require(press(accept) == Change::replay_file && menu.choice() == 8, "Replay selection failed");
+    press(cancel);
+    press(cancel);
+    require(press(accept) == Change::none && menu.active(), "Home quit was not cancelled by default");
+
+    menu.open({true, true});
+    down(4);
+    press(accept);
+    down(5);
+    require(press(right) == Change::settings && options.controller.invert_right_y, "Pause lost look inversion");
+    press(cancel);
+    down(3);
+    press(accept);
+    press(up);
+    require(press(right) == Change::none, "Gameplay Back changed an assist");
+    press(cancel);
+    down(3);
+    press(accept);
+    press(up);
+    require(press(accept) == Change::home, "Nested settings lost the pause selection");
+}
+
+void test_practice(const std::filesystem::path& game) {
+    using namespace swiv3d;
+    const auto source = host::campaign_source({game, {}}, "settings.ini", "test-profile.cfg");
+    require(!source.vehicles.empty(), "No practice missions found");
+    const host::MenuSounds sounds(Archive::open(game / "SOUNDS.BD"));
+    for (auto id : {menu_move_sound, menu_action_sound, menu_slider_sound}) {
+        const auto clip = sounds.samples(id, {});
+        require(std::any_of(clip.begin(), clip.end(), [](int sample) { return std::abs(sample) > 256; }),
+                "Inaudible menu cue");
+        const auto muted = sounds.samples(id, {100, 100, 0});
+        require(std::all_of(muted.begin(), muted.end(), [](int sample) { return sample == 0; }),
+                "Menu sound ignored effects volume");
+    }
+    auto lobby = detail::start_lobby(game, {});
+    host::MenuScene scene;
+    scene.open(lobby, true);
+    const auto now = std::chrono::steady_clock::now();
+    host::NativeOptions options;
+    const auto initial = scene.demo(lobby, options, now).pixels;
+    for (int frame = 1; frame <= 20; ++frame) {
+        scene.demo(lobby, options, now + std::chrono::milliseconds(frame * 25));
+    }
+    require(!initial.empty() && initial != scene.still().pixels, "Home demo did not move");
+    options.presentation.camera_motion = 0;
+    const auto paused = scene.still().pixels;
+    require(paused == scene.demo(lobby, options, now + std::chrono::seconds(1)).pixels,
+            "Home demo ignored reduced motion");
+    const auto shared = host::pilot_path(source.profile, host::GameplayMode::classic);
+    require(host::pilot_path(source.profile, host::GameplayMode::modern) == shared &&
+            host::pilot_path(source.profile, host::GameplayMode::arcade) != shared,
+            "Incorrect pilot separation");
+    for (const auto& vehicle : source.vehicles) {
+        for (const auto rules : {RuleSet::original, RuleSet::arcade}) {
+            auto session = detail::start_practice(game, vehicle.id, rules);
+            const auto state = session.frontend->state();
+            require(session.profile.empty() && state.level == vehicle.id && !state.cheat_mode &&
+                    session.mission->state().rules == rules && detail::can_restart_mission(session),
+                    "Practice did not enter the requested mission with an isolated pilot");
+        }
+    }
+}
+
 void run() {
     test_map();
+    test_navigation();
     using namespace swiv3d;
     using namespace swiv3d::host;
     NativeMenu menu;
@@ -77,6 +207,32 @@ void run() {
         menu.update({}, options);
         return result;
     };
+    SessionActions frontend;
+    frontend.switch_campaign = true;
+    menu.open(frontend);
+    press(0xd0);
+    press(0x1c);
+    press(0xcb);
+    press(0x1c);
+    require(options.gameplay == GameplayMode::classic, "Cancel switched pilots");
+    press(0xcb);
+    press(0xc8);
+    require(press(0x1c) == NativeMenuChange::switch_campaign && options.gameplay == GameplayMode::arcade,
+            "Arcade switch did not require confirmation");
+    menu.open({false, false, {false, false, false, true}});
+    menu.show_slots();
+    press(0xcb);
+    require(menu.slot() == checkpoint_slot && menu.take_preview_request(), "Missing Arcade retry slot");
+    press(0xd0);
+    require(press(0x1c) == NativeMenuChange::none, "Retry slot accepted manual overwrite");
+    press(0xd0);
+    require(press(0x1c) == NativeMenuChange::resume, "Retry slot unavailable");
+    set_gameplay(options, GameplayMode::classic);
+    menu.open({true, true});
+    for (int row = 0; row < 7; ++row) { press(0xd0); }
+    press(0x1c);
+    press(0xcb);
+    require(options.gameplay == GameplayMode::classic, "Changed simulation during a mission");
     menu.open();
     options.audio.music = 35;
     options.presentation.flashes = 75;
@@ -91,12 +247,29 @@ void run() {
                 options.combat_effects == CombatEffectQuality::high && options.lighting == LightingQuality::high &&
                 options.audio.music == 35 && options.presentation.flashes == 75,
             "Enhanced Plus lost independent user preferences");
+    press(0xd0);
+    press(0x1c);
+    require(press(0xcd) == NativeMenuChange::settings && options.gameplay == GameplayMode::modern &&
+                options.presentation.repair_guide && options.presentation.pickup_markers &&
+                options.presentation.objective_guide, "Modern assists missing");
+    press(0xd0);
+    press(0x1c);
+    require(!options.presentation.repair_guide && options.presentation.pickup_markers,
+            "Repair guide toggle affected other assists");
+    press(0x01);
+    press(0xc8);
     require(press(0xcd) == NativeMenuChange::settings && options.resolution == RenderResolution::r640x480 &&
-                options.motion == MotionMode::smooth,
-            "H700 preset failed");
+                options.gameplay == GameplayMode::modern && !options.presentation.repair_guide,
+            "Handheld graphics changed gameplay");
     press(0xcd);
-    require(options.resolution == RenderResolution::original && options.motion == MotionMode::original,
-            "Original preset failed");
+    require(options.resolution == RenderResolution::original && options.motion == MotionMode::original &&
+                options.presentation.pickup_markers, "Original graphics changed gameplay");
+    press(0xd0);
+    press(0x1c);
+    press(0xcb);
+    require(options.gameplay == GameplayMode::classic && !options.presentation.pickup_markers,
+            "Classic retained assists");
+    press(0x01);
     press(0xd0);
     require(press(0xcd) == NativeMenuChange::settings && options.audio.music == 10 &&
                 options.audio.effects == 100 && options.audio.master == 100, "Balanced mix failed");
@@ -177,7 +350,7 @@ void run() {
     menu.filter_devices(held_device);
     require(held_device.joystick_buttons[1], "Fresh device button was suppressed after release");
     menu.open();
-    for (unsigned row = 0; row < 15; ++row) {
+    for (unsigned row = 0; row < 16; ++row) {
         press(0xd0);
     }
     press(0x1c);
@@ -191,6 +364,10 @@ void run() {
     press(0xd0);
     press(0xd0);
     press(0xcd);
+    require(options.controller.invert_right_y && !options.controller.invert_right_x && options.controller.invert_y,
+            "Vertical look did not toggle independently");
+    press(0xd0);
+    press(0xcd);
     require(options.controller.layout == StickLayout::pilot &&
                 options.controller.bindings[pad_fire_action] == PadControl::a_r2 &&
                 options.controller.bindings[pad_special_action] == PadControl::b_l2 &&
@@ -201,6 +378,23 @@ void run() {
     press(0xd0);
     press(0xcd);
     require(options.controller.ground == GroundControls::aim, "Ground control selector failed");
+    set_gameplay(options, GameplayMode::modern);
+    press(0xcd);
+    require(ground_controls(options) == GroundControls::vehicle, "Could not select vehicle-relative steering");
+    press(0xcb);
+    press(0xcb);
+    require(ground_controls(options) == GroundControls::camera, "Could not return to camera steering");
+    set_gameplay(options, GameplayMode::classic);
+    require(ground_controls(options) == GroundControls::drive, "Camera steering leaked into Classic");
+    press(0xd0);
+    press(0xcd);
+    require(options.controller.helicopter == HelicopterControls::standard, "Classic enabled camera flight");
+    set_gameplay(options, GameplayMode::modern);
+    press(0xcd);
+    require(helicopter_controls(options) == HelicopterControls::camera, "Could not select camera flight");
+    press(0xcb);
+    require(helicopter_controls(options) == HelicopterControls::standard, "Could not restore standard flight");
+    set_gameplay(options, GameplayMode::classic);
     for (unsigned row = 0; row < 7; ++row) {
         press(0xd0);
     }
@@ -210,7 +404,7 @@ void run() {
         press(0xd0);
     }
     press(0x1c);
-    require(options.controller.left_deadzone == 7849 && !options.controller.invert_y &&
+    require(options.controller.left_deadzone == 7849 && !options.controller.invert_y && !options.controller.invert_right_y &&
                 options.controller.layout == StickLayout::twin &&
                 options.controller.bindings[pad_fire_action] == PadControl::a_r2 &&
                 options.controller.bindings[pad_special_action] == PadControl::b_l2 &&
@@ -221,21 +415,27 @@ void run() {
     require(menu.active(), "Controller submenu cancellation closed native options");
     require(press(0x01) == NativeMenuChange::closed && !menu.active(), "Menu cancellation failed");
     menu.open({true, true, {true, false, false}});
-    press(0xc8);
-    press(0xc8);
+    press(0xd0);
+    press(0xd0);
     require(press(0x1c) == NativeMenuChange::map, "Pause menu did not request the tactical map");
-    press(0xc8);
+    for (int row = 0; row < 7; ++row) { press(0xd0); }
+    press(0x1c);
+    press(0xd0);
     require(press(0x1c) == NativeMenuChange::watch_replay, "Pause menu replay playback failed");
     press(0xc8);
+    require(press(0xcd) == NativeMenuChange::settings && options.replay_length == ReplayLength::mission,
+            "Mission replay selection failed");
+    require(press(0xcd) == NativeMenuChange::settings && options.replay_length == ReplayLength::automatic,
+            "Automatic replay selection failed");
     require(press(0x1c) == NativeMenuChange::save_replay, "Pause menu replay export failed");
     menu.open({true, true, {true, false, false}});
-    press(0xd0);
+    for (int row = 0; row < 3; ++row) { press(0xd0); }
     press(0x1c);
     require(menu.take_preview_request() && !menu.take_preview_request(), "Missing or repeated slot preview");
     press(0xcd);
     require(menu.slot() == 1 && !menu.take_preview_request(), "Empty second slot lost");
     press(0xd0);
-    require(press(0x1c) == NativeMenuChange::suspend, "Suspend to empty slot lost");
+    require(press(0x1c) == NativeMenuChange::save, "Save without quitting was lost");
     press(0xd0);
     require(press(0x1c) == NativeMenuChange::none, "Empty slot was loadable");
     press(0xc8);
@@ -249,7 +449,8 @@ void run() {
     press(0xc8);
     require(press(0x1c) == NativeMenuChange::resume, "Confirmed load lost");
     press(0x01);
-    press(0xd0);
+    press(0xc8);
+    press(0xc8);
     press(0x1c);
     press(0xc8);
     require(press(0x1c) == NativeMenuChange::restart, "Confirmed restart lost");
@@ -264,7 +465,7 @@ void run() {
     require(press(0x1c) == NativeMenuChange::resume, "Frontend load lost");
     menu.close();
     menu.open();
-    for (unsigned row = 0; row < 16; ++row) {
+    for (unsigned row = 0; row < 17; ++row) {
         press(0xd0);
     }
     press(0x1c);
@@ -294,6 +495,7 @@ int main(int argc, char** argv) {
         run();
         if (argc == 4 && std::string(argv[1]) == "--resources") {
             using namespace swiv3d;
+            test_practice(argv[2]);
             const auto globals = Archive::open(std::filesystem::path(argv[2]) / "GLOBAL.BD");
             host::NativeMenu menu;
             menu.open();

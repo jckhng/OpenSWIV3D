@@ -29,7 +29,7 @@ enum class Behavior : std::int32_t { none, pose, helicopter, turret_top, tank, t
     boss2_core, boss2_top, pyramid, pyramid_gun, pyramid_eye, pyramid_shot, pyramid_dive, mars_face, teleport,
     bomber_buddy, buddy_bomb, rocket_buddy, tracking_buddy, demo_helicopter,
     ground_speeder, ground_skimmer, skimmer_station, hover_station, alien_change, alien_intro,
-    alien_base, alien_drone, alien_gun, alien_charge, alien_glow, alien_projectile };
+    alien_base, alien_drone, alien_gun, alien_charge, alien_glow, alien_projectile, arcade_repair };
 
 enum class SoundAction { effect, loop, stop, stop_all };
 
@@ -117,7 +117,53 @@ struct GroundEffects {
     }
 };
 
+enum class RuleSet { original, arcade };
+
+enum class ArcadeFormat { streak, turret, orbit, steering, helicopter };
+
+struct BuggySteering {
+    int heading = -1;
+    int stick = 0;
+    bool aligning = false;
+};
+
+struct CameraOrbit {
+    // Subdivisions of the 512-unit circle preserve small stick inputs.
+    static constexpr int scale = 128, turn = 512 * scale;
+    static constexpr int min_pitch = -15 * scale, max_pitch = 40 * scale;
+    static constexpr int delay = mission_tick_rate / 5, complete = 1000;
+    int yaw = 0, pitch = 0, wait = 0, progress = 0;
+
+    void pan(int right, int forward);
+
+    int offset(int start) const {
+        const double t = static_cast<double>(progress) / complete;
+        return static_cast<int>(start * (1 - t * t * (3 - 2 * t)));
+    }
+};
+
+struct TurretState {
+    static constexpr int grace_ticks = mission_tick_rate;
+    int target = no_entity;
+    int remaining = 0;
+    int bearing = 0;
+};
+
+struct ArcadeState {
+    static constexpr int window = 3 * mission_tick_rate;
+    static constexpr int drop_interval = 4;
+    static constexpr int maximum_chain = 999;
+    int bonus_percent() const { return std::clamp(chain - 1, 0, 4) * 25; }
+    int chain = 0, remaining = 0, credits = 0;
+    TurretState turret;
+};
+
 struct MissionState {
+    RuleSet rules = RuleSet::original;
+    ArcadeState arcade;
+    CameraOrbit orbit;
+    BuggySteering steering;
+    bool camera_flight = false; // In flight the orbit yaw is a world heading.
     bool camera_jump = false;
     std::int32_t boss_destroyed = 0, boss_volley = 0;
     std::int32_t node_range = 0;
@@ -222,10 +268,11 @@ struct RenderTiming {
 class Mission {
 public:
     Mission(const Archive& level, const FrontendState& request,
-            const std::vector<std::uint8_t>& configuration, const Archive* globals = nullptr);
+            const std::vector<std::uint8_t>& configuration, const Archive* globals = nullptr,
+            RuleSet rules = RuleSet::original);
     ~Mission();
     MissionState state() const;
-    void checkpoint(detail::StateArchive& archive, const Archive& globals);
+    void checkpoint(detail::StateArchive& archive, const Archive& globals, ArcadeFormat format = ArcadeFormat::helicopter);
     void effects_checkpoint(detail::StateArchive& archive);
     void destruction_checkpoint(detail::StateArchive& archive);
     int destruction_impact() const;

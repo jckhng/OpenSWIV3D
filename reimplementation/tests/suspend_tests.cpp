@@ -67,7 +67,44 @@ void replay_test(const std::filesystem::path& game, const std::filesystem::path&
     clip.save(session, path, settings);
     const auto ticks = play_replay(game, path);
     require(ticks == 1250, "Replay rotation lost or duplicated input");
+    const auto run = output / "mission.osr";
+    clip.save(session, run, settings, ReplayScope::mission);
+    require(play_replay(game, run) == 2450, "Full mission replay lost its first segment");
+    auto arcade = start_mission(game, startup, {}, MoviePlayback::skip, RuleSet::arcade);
+    render_session(arcade, timing);
+    ReplayBuffer arcade_clip;
+    arcade_clip.rendered(arcade, {}, mission_tick_rate);
+    for (int i = 0; i < 160; ++i) {
+        KeyboardState keys{};
+        keys[0x39] = true;
+        arcade_clip.input(keys, {});
+        advance_session(arcade, keys);
+        arcade.mission->finish_event_loop();
+        render_session(arcade, timing, keys);
+        arcade_clip.rendered(arcade, keys, mission_tick_rate);
+    }
+    const auto arcade_path = output / "arcade.os3";
+    save_suspend(arcade, arcade_path);
+    auto restored = resume_session(arcade, arcade_path);
+    require(restored.mission->state().rules == RuleSet::arcade &&
+                capture_session(restored) == capture_session(arcade), "Arcade recovery lost simulation state");
+    rejects([&] { resume_session(session, arcade_path); });
+    const auto vanilla_path = output / "classic.os3";
+    save_suspend(session, vanilla_path);
+    rejects([&] { resume_session(arcade, vanilla_path); });
+    const auto recorded = output / "arcade.osr";
+    arcade_clip.save(arcade, recorded, settings, ReplayScope::mission);
+    require(play_replay(game, recorded, {}, [](const auto& playback, int) {
+        return playback.mission->state().rules == RuleSet::arcade;
+    }) == 160, "Arcade replay lost rules");
+    restart_mission(arcade, timing);
+    require(arcade.mission->state().rules == RuleSet::arcade && arcade.mission->state().arcade.chain == 0,
+            "Arcade restart retained streak or changed rules");
     require(play_replay(game, path, {}, [](auto&, int) { return false; }) == 0, "Replay cancellation failed");
+    auto broken = read(run);
+    broken[broken.size() / 2] ^= 1;
+    save_atomic_file(output / "broken-run.osr", broken);
+    rejects([&] { play_replay(game, output / "broken-run.osr"); });
     auto data = read(path);
     data.back() ^= 1;
     save_atomic_file(output / "corrupt.osr", data);
@@ -81,6 +118,7 @@ void basic() {
     sample.devices.stick_layout = StickLayout::twin;
     sample.devices.ground = GroundControls::aim;
     sample.devices.joystick = {-128, 0, 128};
+    sample.devices.turret = {-100, true, HelicopterControls::camera};
     std::vector<std::uint8_t> encoded;
     StateArchive pack(encoded, StateMode::save);
     pack(sample);
@@ -88,8 +126,26 @@ void basic() {
     StateArchive unpack(encoded, StateMode::load);
     unpack(decoded);
     unpack.finish();
+    require(decoded.devices.turret.helicopter == HelicopterControls::camera &&
+                decoded.devices.turret.scope == CameraScope::all, "Replay lost camera flight");
+    require(decoded.devices.turret.forward == -100 && decoded.devices.turret.reset, "Replay lost turret input");
     require(decoded.keys == sample.keys && decoded.devices.joystick == sample.devices.joystick &&
             decoded.devices.ground == GroundControls::aim, "Replay input changed in storage");
+    for (auto scope : {CameraScope::all, CameraScope::buggy_and_helicopter}) {
+        for (auto flight : {HelicopterControls::standard, HelicopterControls::camera}) {
+            sample.devices.ground = GroundControls::camera;
+            sample.devices.turret = {0, false, flight, scope};
+            std::vector<std::uint8_t> record;
+            StateArchive save(record, StateMode::save);
+            save(sample);
+            ReplayEvent restored;
+            StateArchive readback(record, StateMode::load);
+            readback(restored);
+            readback.finish();
+            require(restored.devices.turret.scope == scope && restored.devices.turret.helicopter == flight,
+                    "Centred sticks changed the recorded camera scheme");
+        }
+    }
     std::vector<std::uint8_t> bytes;
     std::int32_t signed_value = INT32_MIN;
     std::uint64_t unsigned_value = UINT64_MAX;
@@ -138,6 +194,15 @@ void basic() {
         require(item.path().filename().string().find(".tmp.") == std::string::npos,
                 "Atomic writer left an owned temporary file");
     }
+    DiscFingerprint disc(slot);
+    require(disc.hash(slot) == state_fingerprint(original) && disc.ready(), "Background disc scan failed");
+    const auto stamp = std::filesystem::last_write_time(slot);
+    save_atomic_file(slot, {3, 1, 4, 1, 6});
+    std::filesystem::last_write_time(slot, stamp + std::chrono::seconds(5));
+    require(disc.hash(slot) == file_fingerprint(slot), "Reused a changed CD image");
+    save_atomic_file(slot, {1, 2});
+    std::filesystem::last_write_time(slot, stamp);
+    require(disc.hash(slot) == file_fingerprint(slot), "Reused a resized CD image");
     std::filesystem::remove(slot);
     std::filesystem::remove(blocked);
     std::filesystem::remove(directory);

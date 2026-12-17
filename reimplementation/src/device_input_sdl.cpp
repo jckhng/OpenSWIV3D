@@ -78,6 +78,10 @@ public:
                 };
                 result.stick_layout = options.layout;
                 result.ground = options.ground;
+                result.turret = turret_input(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTY),
+                                             button(SDL_CONTROLLER_BUTTON_RIGHTSTICK), options);
+                // Normalize before reversing SDL's asymmetric signed range.
+                result.turret.forward = -result.turret.forward;
                 // Twin stick receives D-pad actions through the pilot's digital bindings.
                 if (options.layout == StickLayout::pilot) {
                     if (button(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {

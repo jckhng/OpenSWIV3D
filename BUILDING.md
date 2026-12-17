@@ -344,13 +344,16 @@ smooth presentation, fullscreen and original draw distance. Edit that settings
 file for SDL host options. `renderer=software` selects CPU rendering.
 SDL2 host builds open Native Options with controller Select/Back or Alt+N.
 Up/down selects a row, left/right changes a value, A/Enter activates and B/Escape
-returns. Options save on normal exit. The screen is available during movies, menus
-and missions. Game clocks and queued audio pause during native options.
+returns. Changes in the menu save immediately. The screen is available during movies, menus
+and missions. Gameplay pauses and menu cues use the effects level.
+Version 18 adds optional game_language, the zero-based resource language ID.
+Omitting it preserves the pilot default. The language list is read from
+the game archive and checked against the character pages and text groups.
 Controller/mouse buttons held at dismissal become available after release.
 The external native settings file supplies startup preferences.
 
-Native Options > Controller provides per-action bindings, left/right stick
-deadzones and left X, left Y and right X inversion. Left/right cycles each
+Controls provides per-action bindings, left/right stick deadzones and
+independent X and Y inversion on both sticks. Left/right cycles each
 binding and None clears it. Reset controls restores the defaults. Select/Back
 opens native options. Frontend controls use the standard navigation bindings.
 Gameplay actions follow the pilot's keyboard mapping. Assign each gameplay button to the
@@ -381,7 +384,7 @@ produces a projectile.
 
 The D-pad navigates menus and controls the vehicle with Keyboard selected.
 A confirms or fires, B cancels or uses the special weapon, and Start opens
-mission abort. RT fires and LT uses the special. Twin stick uses LB/RB to cycle
+native pause by default. RT fires and LT uses the special. Twin stick uses LB/RB to cycle
 weapons and X/Y to strafe. Pilot swaps those pairs. In name entry, A/right appends a letter,
 up/down cycles the current letter or digit, X/left deletes, and Start confirms.
 An SDL game-controller mapping file named `gamecontrollerdb.txt` beside the

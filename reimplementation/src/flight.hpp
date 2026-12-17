@@ -3,6 +3,7 @@
 #include "swiv3d/mission.hpp"
 
 #include <functional>
+#include <optional>
 
 namespace swiv3d::detail {
 
@@ -12,6 +13,15 @@ inline bool alien_ground(CraftKind craft) {
 
 inline bool ground_vehicle(CraftKind craft) {
     return craft == CraftKind::buggy || craft == CraftKind::ski || alien_ground(craft);
+}
+
+inline bool ground_camera(CraftKind craft, CameraScope scope) {
+    return scope == CameraScope::all ? ground_vehicle(craft) : craft == CraftKind::buggy;
+}
+
+inline bool flight_camera(CraftKind craft, TurretInput input) {
+    return input.helicopter == HelicopterControls::camera &&
+           (craft == CraftKind::helicopter || (craft == CraftKind::hover && input.scope == CameraScope::all));
 }
 
 // One-based turn, pitch and strafe assignments. Zero keeps that role digital.
@@ -38,8 +48,10 @@ void move_helicopter(EntityState& player, FlightState& flight,
                      const std::function<std::int32_t(std::int32_t, std::int32_t)>& height);
 void move_aircraft(EntityState& actor, int clearance,
                    const std::function<std::int32_t(std::int32_t, std::int32_t)>& height);
+int helicopter_view(MissionState& state, int heading, const KeyboardState& keys, TurretInput input);
 void control_helicopter(EntityState& player, FlightState& flight, const KeyboardState& keys,
-                        const EntityState& target, StickLayout layout = StickLayout::pilot);
+                        const EntityState& target, StickLayout layout = StickLayout::pilot,
+                        std::optional<int> camera_yaw = std::nullopt);
 void search_flight_target(MissionState& state);
 
 }
