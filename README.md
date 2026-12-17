@@ -578,7 +578,11 @@ personal profiles and captures private.
 The source/privacy and license review is recorded in
 [docs/RELEASE_AUDIT.md](docs/RELEASE_AUDIT.md).
 
-## License
+## License and credits
+
+We used [DOS RE Harness](https://github.com/jckhng/dos-re-harness) to compare
+OpenSWIV3D's game state, rendered frames and audio with captures of the
+original game running in DOSBox-X. Neither tool is required to play.
 
 Project-authored code and documentation use MIT. libsmacker retains LGPL 2.1
 or later. Original game resources and trademarks retain their owners' rights.
