@@ -79,7 +79,7 @@ private:
     bool adjust(int direction, NativeOptions& options);
     enum class Page {
         display, gameplay, controller, accessibility, session, pause, confirm, map, graphics, audio, replays,
-        home, practice, pilots, library, settings
+        home, practice, pilots, library, settings, mode
     };
     void enter(Page page);
     Row display_row(std::size_t index) const;

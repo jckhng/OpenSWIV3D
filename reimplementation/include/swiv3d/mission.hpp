@@ -29,7 +29,7 @@ enum class Behavior : std::int32_t { none, pose, helicopter, turret_top, tank, t
     boss2_core, boss2_top, pyramid, pyramid_gun, pyramid_eye, pyramid_shot, pyramid_dive, mars_face, teleport,
     bomber_buddy, buddy_bomb, rocket_buddy, tracking_buddy, demo_helicopter,
     ground_speeder, ground_skimmer, skimmer_station, hover_station, alien_change, alien_intro,
-    alien_base, alien_drone, alien_gun, alien_charge, alien_glow, alien_projectile, arcade_repair };
+    alien_base, alien_drone, alien_gun, alien_charge, alien_glow, alien_projectile, arcade_repair, intro_pursuer, intro_rocket };
 
 enum class SoundAction { effect, loop, stop, stop_all };
 

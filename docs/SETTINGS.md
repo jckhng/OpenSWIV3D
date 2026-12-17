@@ -15,7 +15,7 @@ Native menus remain in English.
 
 **Pilot default** uses the pilot's own language for campaigns. To set it,
 open **Pilots / DOS menu**, select the pilot and choose **Setup > Language**.
-The original and experimental Assault data sets tested here include English,
+The original and Assault data sets tested here include English,
 French, German, Spanish, Italian, Polish, Czech and Portuguese. The game
 checks the installed text tables even when an imported configuration hides
 some languages. No configuration edits are required.

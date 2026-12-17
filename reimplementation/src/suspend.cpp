@@ -134,7 +134,8 @@ void validate_suspended_mission(const MissionState& state) {
                                   !actors[actor.slot],
                               "Invalid suspended actor slot");
         StateArchive::require(actor.words[26] >= 0 &&
-                                  actor.words[26] <= static_cast<int>(state.rules == RuleSet::arcade ? Behavior::arcade_repair : Behavior::alien_projectile),
+                                  actor.words[26] <= static_cast<int>(Behavior::intro_rocket) &&
+                                  (state.rules == RuleSet::arcade || actor.words[26] != static_cast<int>(Behavior::arcade_repair)),
                               "Invalid suspended actor behavior");
         actors[actor.slot] = &actor;
     }

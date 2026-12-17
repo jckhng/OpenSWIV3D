@@ -932,6 +932,36 @@ private:
         }
     }
 
+    void setup_alien_intro(const std::array<std::int32_t, 16>& command) {
+        auto& player = entity(state_.player).words;
+        player[26] = static_cast<int>(Behavior::alien_intro);
+        auto parking = command;
+        constexpr int landing_distance = 7300;
+        parking[1] += detail::combat_math::shift(detail::combat_math::sine(command[3]) * landing_distance, 8);
+        parking[2] += detail::combat_math::shift(detail::combat_math::cosine(command[3]) * landing_distance, 8);
+        parking[3] = 0;
+        player[24] = add(parking, 1, 991, -model_floor(991), Behavior::dummy_craft).slot;
+        state_.flight.control = PlayerControl::disabled;
+        auto& weapons = state_.weapons;
+        ++weapons.ammunition[0];
+        ++weapons.ammunition[11];
+        weapons.selected = weapons.requested = 0;
+
+        // The two pursuing helicopters use distinct starting offsets and guns.
+        for (int i = 0; i < 2; ++i) {
+            auto& pursuer = entity(spawn(state_.player, 0x1033, 110, 5, Behavior::intro_pursuer)).words;
+            pursuer[3] = 60;
+            pursuer[5] = i == 0 ? 80 : 60;
+            const int distance = i == 0 ? 1000 : 600;
+            pursuer[7] -= detail::combat_math::sine(player[13] - (i == 0 ? 125 : 108)) * distance;
+            pursuer[8] += i == 0 ? 49999 : 99999;
+            pursuer[9] -= detail::combat_math::cosine(player[13] - (i == 0 ? 125 : 148)) * distance;
+            pursuer[20] = i;
+            pursuer[21] = i == 0 ? 601 : 666;
+            pursuer[22] = state_.player;
+        }
+    }
+
     void setup(const std::vector<std::uint8_t>& configuration) {
         // Reserve once: spawn/reference retain parent references while allocating.
         state_.entities.reserve(object_slots + 1);
@@ -953,18 +983,7 @@ private:
                     continue;
                 }
                 setup_player(command);
-                if (command[0] == alien_player_command) {
-                    auto& player = entity(state_.player).words;
-                    player[26] = static_cast<int>(Behavior::alien_intro);
-                    auto parking = command;
-                    constexpr int landing_distance = 7300;
-                    parking[1] += detail::combat_math::shift(detail::combat_math::sine(command[3]) * landing_distance, 8);
-                    parking[2] += detail::combat_math::shift(detail::combat_math::cosine(command[3]) * landing_distance, 8);
-                    parking[3] = 0;
-                    player[24] = add(parking, 1, 991, -model_floor(991), Behavior::dummy_craft).slot;
-                    state_.flight.control = PlayerControl::disabled;
-                    state_.flight.weapon_hold = true;
-                }
+                if (command[0] == alien_player_command) { setup_alien_intro(command); }
                 found_player = true;
                 continue;
             }
@@ -983,7 +1002,7 @@ private:
             if (command[0] == 8040) {
                 constexpr int base_model = 650, drone_model = 659;
                 // Assault's 0x80000 suppresses collision impulses. In our classic flags it freezes updates.
-                auto& base = add(command, 0x40002, base_model, 50, Behavior::alien_base);
+                auto& base = add(command, 0x40002, base_model, -model_floor(base_model), Behavior::alien_base);
                 base.words[2] = 2000;
                 objective(base, 5000);
                 const auto anchor = spawn(base.slot, 0x40, 0, 99999, Behavior::dummy_craft);
@@ -1447,6 +1466,8 @@ const char* behavior_name(Behavior behavior) {
     case Behavior::skimmer_station: return "OBJECT_change_skim";
     case Behavior::hover_station: return "OBJECT_change_skimhov";
     case Behavior::alien_change: return "OBJECT_changeover_hcraft_mov";
+    case Behavior::intro_rocket: return "OBJECT_Rocket1mh_";
+    case Behavior::intro_pursuer: return "OBJECT_is_heli_minicut";
     case Behavior::alien_intro: return "OBJECT_alien_minicut";
     case Behavior::alien_base: return "OBJECT_a_boss_base";
     case Behavior::alien_drone: return "OBJECT_a_boss_drone";

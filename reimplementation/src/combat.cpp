@@ -559,7 +559,7 @@ int Combat::node_distance(int node, const EntityState& target, int previous, int
     return best + depth;
 }
 
-void Combat::change_node(EntityState& actor, NodeKind kind) {
+void Combat::change_node(EntityState& actor, NodeKind kind, const EntityState* goal) {
     auto& w = actor.words;
     const int current = w[16];
     auto& node = nodes_.at(current);
@@ -572,7 +572,7 @@ void Combat::change_node(EntityState& actor, NodeKind kind) {
         }
     } else {
         ++node[capacity];
-        const auto& target = entity(w[22]);
+        const auto& target = goal ? *goal : entity(w[22]);
         const int dx = node[4] - shift(target.words[7], 8), dz = node[5] - shift(target.words[9], 8);
         int best = dx * dx + dz * dz;
         for (int i = 0; i < 4; ++i) {
@@ -677,7 +677,28 @@ void Combat::update(EntityState& actor) {
         --w[6];
         break;
     }
-    case Behavior::alien_intro: alien_intro(actor); break;
+    case Behavior::intro_rocket:
+        aim_rocket(actor);
+        if (w[8] <= height_(w[7], w[9]) || w[2] <= 0) {
+            w[1] = 0;
+            effect(actor, Behavior::explosion, 27);
+        }
+        break;
+    case Behavior::intro_pursuer: intro_pursuer(actor); break;
+    case Behavior::alien_intro:
+        if (w[20] < 400) {
+            for (int i = 7; i <= 9; ++i) { w[i] -= w[i + 3]; }
+            move_aircraft(actor, 80, height_);
+            --w[6];
+        } else if (w[20] < 570) {
+            w[13] += 4;
+        } else if (w[20] == 999) {
+            // Transfer before relinking. The crash determines the final Z position.
+            auto& parked = entity(w[24]).words;
+            w[7] = parked[7]; w[8] = parked[8]; w[13] = parked[13];
+            parked[1] = 0;
+        }
+        break;
     case Behavior::alien_base:
     case Behavior::alien_drone:
     case Behavior::alien_gun: alien_actor(actor); break;
@@ -1038,7 +1059,10 @@ void Combat::advance(const KeyboardState& keys, StickLayout layout, GroundContro
         if (firing) { primary(player, shot); }
         state_.weapons.primary_held = firing ? 1 : 0;
     }
-    if (state_.extracting && ground_vehicle(state_.flight.craft)) {
+    // The scripted controls run once per tick, after grid movement and collisions.
+    if (behavior == Behavior::alien_intro && !state_.extracting && state_.finish != FinishKind::death) {
+        alien_intro(player);
+    } else if (state_.extracting && ground_vehicle(state_.flight.craft)) {
         finish_vehicle();
     } else if (state_.extracting) {
         auto& attitude = state_.flight.attitude;

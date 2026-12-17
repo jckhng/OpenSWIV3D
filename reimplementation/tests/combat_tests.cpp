@@ -117,26 +117,80 @@ void test_alien_boss() {
     world.state.entities.front().words[1] = 0x40;
     detail::Combat simulation(world.state, [](int,int) { return 0; }, [](std::uint32_t id) {
         std::vector<std::uint8_t> resource(36);
-        if (id == 107) { resource[7 * 4] = 4; }
+        if (id == 107) { resource[7 * 4] = 5; }
         return resource;
     });
     simulation.advance({});
     auto& core = world.state.entities[2].words;
     require(core[16] == 0 && world.state.entities[3].words[14] == -128, "Inactive Alien boss or drone");
+    require(world.state.entities[3].words[16] == 0, "Attached drone did not reserve an air node");
     core[20] = 104;
     core[5] = 291;
-    for (int i = 0; i < 34; ++i) { simulation.advance({}); }
+    core[11] = 256;
+    simulation.advance({});
+    require(core[11] == (100 - (core[8] >> 8)) * 2, "Boss carried vertical speed between node updates");
+    for (int i = 1; i < 34; ++i) { simulation.advance({}); }
     require(world.state.shots == 8, "Alien boss did not fire its radial volley");
     core[2] = 0;
     simulation.advance({});
     require(world.state.objective_targets.size() == 3 && world.state.finish == FinishKind::none,
             "Alien boss split ended the mission prematurely");
+    // Kill all three before they have acquired a target on a live update.
+    world.state.entities.front().words[1] = 0x217;
     for (auto& actor : world.state.entities) {
-        if (actor.words[26] == static_cast<int>(Behavior::alien_gun)) { actor.words[2] = 0; }
+        if (actor.words[26] == static_cast<int>(Behavior::alien_gun)) {
+            actor.words[22] = actor.slot;
+            actor.words[2] = 0;
+        }
     }
     simulation.advance({});
     require(world.state.objective_targets.empty() && world.state.finish == FinishKind::success,
             "Destroying Alien boss parts did not end the mission");
+    require(world.state.score == 30000, "First-update boss kills lost score credit");
+}
+
+void test_alien_drone_cycle() {
+    using namespace swiv3d;
+    World world;
+    auto& state = world.state;
+    state.entities.front().words[1] = 0x40;
+    world.add(2999, Behavior::dummy_craft, 0x40, 99999);
+    world.add(2998, Behavior::alien_base, 0x40002, 2000).words[23] = 2999;
+    for (int i = 0; i < 4; ++i) {
+        auto& drone = world.add(2997 - i, Behavior::alien_drone, 0x41001, 99999).words;
+        drone[3] = i;
+        drone[19] = 659;
+        drone[23] = 2998;
+    }
+    for (auto& actor : state.entities) { actor.words[7] = actor.words[9] = 256 * 256; }
+    detail::Combat simulation(state, [](int, int) { return 0; }, [](std::uint32_t id) {
+        std::vector<std::uint8_t> resource(36);
+        if (id == 107) {
+            // One shared node at the launch point with space for the core and four drones.
+            std::fill_n(resource.begin(), 16, 255);
+            resource[4 * 4 + 1] = resource[5 * 4 + 1] = 1;
+            resource[7 * 4] = 5;
+        }
+        return resource;
+    });
+    auto& core = state.entities[2].words;
+    core[20] = 104;
+    core[5] = 1;
+    simulation.advance({});
+    require(core[20] == 105, "Boss repeated the volley instead of returning");
+    bool deployed = false;
+    for (int i = 0; i < 1200 && core[20] != 100; ++i) {
+        simulation.advance({});
+        if (state.entities[3].words[20] == 4) {
+            require(state.entities[3].words[19] == 655, "Drone did not unfold");
+            deployed = true;
+        }
+    }
+    require(deployed && state.shots >= 4 && core[20] == 100, "Boss did not resume its attack after docking");
+    for (int i = 0; i < 4; ++i) {
+        const auto& drone = state.entities[3 + i].words;
+        require(drone[20] == 0 && drone[19] == 659, "Drone failed to dock");
+    }
 }
 
 void test_alien_landings() {
@@ -171,14 +225,22 @@ void test_first_contact() {
     World world;
     world.add(2999, Behavior::dummy_craft, 1, 1000).words[13] = 16;
     auto& player = world.state.entities.front().words;
-    player[20] = 585;
+    player[20] = 160;
+    world.state.weapons.ammunition[2] = 3;
     player[24] = 2999;
     player[26] = static_cast<int>(Behavior::alien_intro);
     auto& flight = world.state.flight;
     flight.craft = CraftKind::hover;
     flight.control = PlayerControl::disabled;
-    flight.weapon_hold = true;
     auto simulation = world.simulation();
+    simulation.advance({});
+    auto& weapons = world.state.weapons;
+    require(weapons.ammunition[2] == 0 && weapons.ammunition[11] == 1 && weapons.requested == 11,
+            "First Contact did not arm the scripted salvo");
+    for (int i = 0; i < 80; ++i) { simulation.advance({}); }
+    require(weapons.ammunition[11] == 0 && world.state.shots > 0, "First Contact did not fire");
+    for (int i = 0; i < 50; ++i) { simulation.advance({}); }
+    world.state.entities.front().words[20] = 585;
     simulation.advance({});
     const auto& events = world.state.sound_events;
     require(std::any_of(events.begin(), events.end(), [](const auto& e) {
@@ -191,6 +253,7 @@ void test_first_contact() {
     require(flight.control == PlayerControl::normal && !flight.weapon_hold &&
             flight.craft == CraftKind::land_speeder && world.state.camera_jump &&
             world.state.entities.front().words[13] == 16, "First Contact retained the crashing aircraft view");
+    require(weapons.primary_level == 13, "First Contact did not set the Land Speeder weapon level");
     require(events.size() == 1 && events.front().action == SoundAction::loop && events.front().sound == 5001,
             "First Contact restarted or stopped the wrong engine");
 }
@@ -203,21 +266,26 @@ void test_alien_vehicles() {
             const bool water = station == Behavior::none;
             world.state.craft_set = 4;
             world.state.water_flags = water ? 2 : 0;
+            constexpr int water_surface = 4096;
+            constexpr int immersion = 2000;
             world.state.entities.front().words[8] = 0;
             if (!water) { world.add(2999, station, 1, 1000).words[22] = world.state.player; }
             detail::Combat simulation(world.state, [](int,int) { return 0; }, [](std::uint32_t id) {
                 return std::vector<std::uint8_t>(id == 102 ? 512 * 512 : 32);
-            }, {}, {}, craft);
+            }, {}, [surface = water ? water_surface : 0](int, int) { return surface; }, craft);
             simulation.advance({});
             if (water) {
                 const auto& player = world.state.entities.front().words;
                 const bool skimmer = craft == CraftKind::skimmer;
                 require(player[19] == (skimmer ? 982 : 991), "Alien water model mismatch");
+                require(player[8] == water_surface - immersion, "Alien vehicle landed above its water line");
                 require(player[2] == (skimmer ? 496 : 495), "Alien water damage mismatch");
                 continue;
             }
             require(world.state.flight.control == PlayerControl::disabled, "Station did not start exchange");
-            for (int tick = 0; tick < 122; ++tick) { simulation.advance({}); }
+            for (int tick = 0; tick < 210 && world.state.flight.control == PlayerControl::disabled; ++tick) {
+                simulation.advance({});
+            }
             const auto expected = station == Behavior::hover_station ? CraftKind::hover :
                 craft == CraftKind::land_speeder ? CraftKind::skimmer : CraftKind::land_speeder;
             require(world.state.flight.craft == expected && world.state.flight.control == PlayerControl::normal &&
@@ -234,6 +302,8 @@ void test_exchange_across_cell_boundary() {
     auto& player = world.state.entities.front().words;
     // First Contact's western station sits 19 world units inside the next cell.
     station[7] = (512 + 19) * 256;
+    station[13] = 208;
+    player[13] = 128;
     player[7] = station[7] - 65 * 256;
     station[8] = player[8] = 0;
     world.state.grid[0] = world.state.player;
@@ -245,9 +315,14 @@ void test_exchange_across_cell_boundary() {
     }, {}, {}, CraftKind::land_speeder);
     simulation.advance({});
     require(world.state.flight.control == PlayerControl::disabled, "Boundary exchange did not start");
-    for (int tick = 0; tick < 122; ++tick) {
+    for (int tick = 0; tick < 125; ++tick) { simulation.advance({}); }
+    require(world.state.flight.control == PlayerControl::disabled, "Exchange skipped the lift and turn");
+    for (int tick = 0; tick < 90 && world.state.flight.control == PlayerControl::disabled; ++tick) {
         simulation.advance({});
     }
+    const auto& exit = world.state.entities.front().words;
+    require(std::abs(exit[13] - world.state.entities[1].words[13]) <= 5 && exit[10] > 0 && exit[12] < 0,
+            "Station launched along the approach heading");
     const auto& flight = world.state.flight;
     require(flight.craft == CraftKind::skimmer && flight.control == PlayerControl::normal &&
                 !flight.weapon_hold && world.state.entities[1].words[20] == 900,
@@ -1310,6 +1385,44 @@ void test_ground_and_hover_mounts() {
     }
 }
 
+void test_alien_booster_control() {
+    using namespace swiv3d;
+    constexpr int booster_slot = 9;
+    constexpr int ready_phase = 10;
+    constexpr int special_key = 50;
+    for (auto craft : {CraftKind::land_speeder, CraftKind::skimmer}) {
+        World world;
+        auto& state = world.state;
+        auto& weapon = state.weapons;
+        state.craft_set = 4;
+        state.entities.front().words[8] = 0;
+        state.flight.bindings[7] = special_key;
+        auto& pickup = world.add(2999, Behavior::pickup, 0x41, 100).words;
+        pickup[21] = 1000 + booster_slot;
+        pickup[22] = state.player;
+        detail::Combat simulation(state, [](int, int) { return 0; }, [](std::uint32_t) {
+            return std::vector<std::uint8_t>(32);
+        }, {}, {}, craft);
+
+        for (int tick = 0; tick < 160 && weapon.phase != ready_phase; ++tick) {
+            simulation.advance({});
+        }
+        require(weapon.selected == booster_slot && weapon.phase == ready_phase &&
+                weapon.ammunition[booster_slot] == 1, "Alien booster failed to deploy from pickup");
+        KeyboardState keys{};
+        keys[special_key] = true;
+        simulation.advance(keys);
+        require(weapon.ammunition[booster_slot] == 0 && state.flight.control == PlayerControl::ground_transition,
+                "Alien booster failed to take control");
+
+        for (int tick = 0; tick < 200; ++tick) {
+            simulation.advance({});
+        }
+        require(state.flight.control == PlayerControl::normal && state.flight.craft == craft &&
+                weapon.mounts[3] == no_entity, "Alien booster failed to return control without wheels");
+    }
+}
+
 void test_booster_and_glider() {
     for (const int slot : {9,19}) {
         World world;
@@ -1567,6 +1680,7 @@ int main() {
         test_arcade();
         test_direction_scratch_alias();
         test_alien_boss();
+        test_alien_drone_cycle();
         test_alien_landings();
         test_first_contact();
         test_alien_vehicles();
@@ -1622,6 +1736,7 @@ int main() {
         test_buggy_assist();
         test_ground_sticks();
         test_booster_and_glider();
+        test_alien_booster_control();
         test_airborne_reacquisition_delay();
         test_ground_second_pod_alias();
         test_ground_extraction_controls();

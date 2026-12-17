@@ -271,7 +271,11 @@ void Combat::weapon_controls(const KeyboardState& keys) {
     }
     if (pressed(state_.flight.bindings[8])) { select_weapon(-1); }
     if (pressed(state_.flight.bindings[9])) { select_weapon(-2); }
-    if (keys[state_.flight.bindings[7]] && state_.weapons.phase == ready) { state_.weapons.phase = release; }
+    if (keys[state_.flight.bindings[7]]) { release_weapon(); }
+}
+
+void Combat::release_weapon() {
+    if (state_.weapons.phase == ready) { state_.weapons.phase = release; }
 }
 
 void Combat::place_weapon(int mount, int x, int y, int z) {

@@ -11,6 +11,13 @@ void Combat::sound(const EntityState& actor, int id) {
     state_.sound_events.push_back({state_.tick, actor.slot, id});
 }
 
+void Combat::aim_rocket(EntityState& rocket) {
+    auto& w = rocket.words;
+    const auto& target = entity(w[22]).words;
+    const auto normal = normalize({{shift(target[7] - w[7], 6), shift(target[8] - w[8], 6), shift(target[9] - w[9], 6)}});
+    for (int axis = 0; axis < 3; ++axis) { w[10 + axis] = normal[axis] * 32; }
+}
+
 void Combat::fire(EntityState& actor) {
     auto& w = actor.words;
     const int gun = w[21], phase = w[5];
@@ -46,16 +53,17 @@ void Combat::fire(EntityState& actor) {
         for (int axis = 0; axis < 3; ++axis) { target[10 + axis] += normal[axis] * 8; }
         return;
     }
-    if (gun >= 600 && gun <= 603) {
-        const bool paired = gun == 601 || gun == 603;
+    constexpr int intro_gun = 666;
+    if ((gun >= 600 && gun <= 603) || gun == intro_gun) {
+        const bool paired = gun == 601 || gun == 603 || gun == intro_gun;
         if (phase != 0 && !(paired && phase == 5)) { return; }
-        auto& bullet = shot(gun < 602 ? 50 : gun == 602 ? 25 : 35, gun < 602 ? 10001 : 10005, {{0,0,0}}, 0);
-        const auto& target = entity(w[22]).words;
-        const auto normal = normalize({{shift(target[7] - w[7], 6), shift(target[8] - w[8], 6), shift(target[9] - w[9], 6)}});
-        for (int axis = 0; axis < 3; ++axis) { bullet.words[10 + axis] = normal[axis] * 32; }
+        const int damage = gun == intro_gun ? 1 : gun < 602 ? 50 : gun == 602 ? 25 : 35;
+        auto& bullet = shot(damage, gun < 602 ? 10001 : 10005, {{0,0,0}}, 0);
+        if (gun == intro_gun) { bullet.words[26] = static_cast<int>(Behavior::intro_rocket); }
+        aim_rocket(bullet);
         if (phase == 0) {
             constexpr int cooldown[]{60,45,55,40};
-            w[5] = cooldown[gun - 600];
+            w[5] = gun == intro_gun ? 40 : cooldown[gun - 600];
             sound(bullet, 2002);
         }
         return;

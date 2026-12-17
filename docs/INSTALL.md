@@ -119,7 +119,7 @@ identify the data, especially when the box title varies by region.
 | Tested data | Campaign ID | Missions | Required movies |
 | --- | --- | ---: | ---: |
 | Original DOS | `3f1df9c6b160d3bb` | 17 | 14 |
-| Assault, experimental | `7aa41bb8077f5626` | 25 | 17 |
+| Assault | `7aa41bb8077f5626` | 25 | 17 |
 
 The movie count also includes any optional loss movies found, so the tested
 Assault disc reports 18. The demo is separate from the mission count.
@@ -142,13 +142,13 @@ The original DOS campaign uses the base save folder. Other campaigns use
 `campaigns/<id>` under that folder for pilots, settings, suspend slots and
 clips. Check the ID if an existing pilot seems to be missing.
 
-### SWIV 3D Assault (experimental)
+### SWIV 3D Assault
 
 The 1997 campaign adds eight missions after Mars. First Contact starts
 with a scripted flight before handing over the Land Speeder. The Skimmer
-can cross water. The new vehicles, scripted scenes, station exchanges and
-final boss are still under development. Enhanced haze uses the campaign
-fog colours. A missing optional loss movie is skipped.
+can cross water. Exchange pads take control briefly while switching
+vehicles. Enhanced haze uses the campaign fog colours. A missing optional
+loss movie is skipped.
 
 ## SDL2 handheld development
 

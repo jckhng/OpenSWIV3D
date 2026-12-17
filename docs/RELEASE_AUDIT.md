@@ -2,12 +2,25 @@
 
 Reviewed on 15 November 2026 for OpenSWIV3D 0.1.0-alpha.6.
 
+## Alpha.10 development checks
+
+The development build supports both single-player campaigns listed in
+[Install](INSTALL.md#check-a-game-directory). Headless checks with the
+Windows SDL2 and Win32 players covered replay verification on all 42
+missions across both editions. Controlled checkpoints covered Continue,
+defeat, retry and mission transitions in the eight additional Assault
+missions. Original DOS captures were used to compare First Contact,
+vehicle exchanges, final boss movement, scoring and the results transition.
+
+These checks use staged encounters and shortened waits. A full unassisted
+campaign and clean Windows installation remain separate playtests.
+
 ## Alpha.9 release scope
 
 The Windows x64 packages use a static Microsoft C/C++ runtime for the player
 and decoder. The SDL2 package includes SDL2 2.32.10 and its license alongside
 the OpenGL and software launchers. The Win32 package uses software rendering.
-The 25-mission Assault campaign remains experimental.
+Alpha.9 shipped with experimental support for the 25-mission Assault campaign.
 
 For each release, verify the archive hashes and contents, check executable
 and DLL imports, and compare the source ZIP with the checkout. Keep game

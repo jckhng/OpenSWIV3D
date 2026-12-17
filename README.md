@@ -1,8 +1,9 @@
 # OpenSWIV3D
 
 OpenSWIV3D is an unofficial native reimplementation of SWIV 3D for DOS.
-You need your own game files. The original campaign has 17 missions.
-Support for the 25-mission **SWIV 3D Assault** campaign is **experimental**.
+You need your own game files. The alpha.10 development build supports the
+17-mission original and the 25-mission **SWIV 3D Assault** campaign.
+See [tested editions](docs/INSTALL.md#check-a-game-directory) for the campaign IDs.
 
 **[Download alpha.9 for Windows](https://github.com/jckhng/OpenSWIV3D/releases/tag/v0.1.0-alpha.9)** · [alpha.9 instructions](https://github.com/jckhng/OpenSWIV3D/blob/v0.1.0-alpha.9/README.md) · [Build from source](BUILDING.md)
 

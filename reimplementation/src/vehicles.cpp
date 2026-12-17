@@ -8,6 +8,7 @@ namespace {
 using namespace combat_math;
 constexpr int helicopter_model = 990, ground_model = 991, wheel_model = 980, ski_model = 983;
 constexpr int station_radius_squared = 15000, station_scan_radius_squared = 6000000;
+constexpr int water_immersion = 2000;
 constexpr int helicopter_engine_sound = 5000, ground_engine_sound = 5001, hover_engine_sound = 5002;
 int engine_sound(CraftKind craft) {
     return craft == CraftKind::helicopter ? helicopter_engine_sound : (craft == CraftKind::hover || craft == CraftKind::skimmer) ? hover_engine_sound : ground_engine_sound;
@@ -46,8 +47,10 @@ Combat::GroundContact Combat::ground_contact(EntityState& actor, int force) {
         contact.texture = textures.empty() ? 255 : textures.at((shift(wz, 14) & 511) * 512 + (shift(wx, 14) & 511));
         contact.wheels[i] = w[8] + y - surface_(wx, wz);
         const auto behavior = static_cast<Behavior>(w[26]);
-        if (contact.texture < 4 && (behavior == Behavior::ground_buggy || (behavior == Behavior::ground_ski && i >= 2))) {
-            contact.wheels[i] += 2000;
+        const bool full_immersion = behavior == Behavior::ground_buggy || behavior == Behavior::ground_speeder ||
+                                    behavior == Behavior::ground_skimmer;
+        if (contact.texture < 4 && (full_immersion || (behavior == Behavior::ground_ski && i >= 2))) {
+            contact.wheels[i] += water_immersion;
         }
     }
     contact.momentum = rotate(actor, {{0,0,force}});
@@ -346,7 +349,10 @@ void Combat::place_wheels(int steering_step) {
 void Combat::vehicle_control(const KeyboardState& keys, StickLayout layout, GroundControls ground) {
     auto& flight = state_.flight;
     if (flight.control == PlayerControl::disabled) { return; }
-    if (flight.control == PlayerControl::ground_transition) { place_wheels(8); return; }
+    if (flight.control == PlayerControl::ground_transition) {
+        if (!alien_ground(flight.craft)) { place_wheels(8); }
+        return;
+    }
     auto& player = entity(state_.player);
     auto& w = player.words;
     ++flight.control_ticks;

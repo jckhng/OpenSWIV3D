@@ -1,3 +1,15 @@
+# OpenSWIV3D 0.1.0-alpha.10
+
+- Support the tested 25-mission SWIV 3D Assault campaign. Correct the
+  First Contact handoff, vehicle exchanges, water handling and boosters.
+  Restore the final boss's drone attack cycle and scoring.
+- Choose Classic, Modern or Arcade from the Game mode list. Modern adds
+  optional assists and camera-relative controls. Arcade uses separate pilots.
+- Start a campaign, continue a pilot, practise with a vehicle or switch
+  between configured editions from the native menu.
+- Adjust settings during play, including camera controls and inverted look.
+  Choose the game language independently of the pilot's saved language.
+
 # OpenSWIV3D 0.1.0-alpha.9
 
 Windows x64 testing prerelease. Original presentation remains the default.

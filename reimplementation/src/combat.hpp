@@ -38,6 +38,7 @@ private:
     void search(EntityState& actor, int interval, int radius = 1, int mask = 0x44, int bits = 4);
     void aim(EntityState& actor);
     void fire(EntityState& actor);
+    void aim_rocket(EntityState& rocket);
     void fired(const EntityState& actor);
     void sound(const EntityState& actor, int id);
     void track_gun(const EntityState& player);
@@ -50,6 +51,7 @@ private:
     void primary(EntityState& player, PrimaryAim aim);
     void weapon_controls(const KeyboardState& keys);
     void select_weapon(int selection);
+    void release_weapon();
     void special_update();
     void special_family();
     void place_weapon(int mount, int x, int y, int z);
@@ -71,8 +73,11 @@ private:
     EntityState& clone(EntityState& actor, Behavior behavior);
     void change_station(EntityState& actor);
     void alien_actor(EntityState& actor);
+    void alien_drone(EntityState& actor);
     void alien_attack(EntityState& actor);
     void alien_exchange(EntityState& actor);
+    void alien_change(EntityState& actor);
+    void intro_pursuer(EntityState& actor);
     void alien_intro(EntityState& actor);
     void vehicle_actor(EntityState& actor);
     void vehicle_control(const KeyboardState& keys, StickLayout layout, GroundControls ground);
@@ -112,7 +117,7 @@ private:
     void effect(EntityState& actor, Behavior behavior, int frame);
     void smoke(EntityState& actor);
     void tank(EntityState& actor);
-    void change_node(EntityState& actor, NodeKind kind = NodeKind::land);
+    void change_node(EntityState& actor, NodeKind kind = NodeKind::land, const EntityState* goal = nullptr);
     int node_distance(int node, const EntityState& target, int previous, int depth, NodeKind kind = NodeKind::land);
     int bound(int model);
     MissionState& state_;

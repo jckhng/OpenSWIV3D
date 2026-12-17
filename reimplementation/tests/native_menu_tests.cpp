@@ -107,6 +107,23 @@ void test_navigation() {
     require(press(accept) == Change::practice && menu.choice() == 5, "Practice used the row as a level ID");
     press(cancel);
     down(1);
+    require(press(accept) == Change::none && options.gameplay == GameplayMode::classic,
+            "Opening the game mode list changed the current mode");
+    down(1);
+    press(cancel);
+    require(options.gameplay == GameplayMode::classic, "Browsing game modes applied a change");
+    press(accept);
+    down(1);
+    require(press(accept) == Change::settings && options.gameplay == GameplayMode::modern,
+            "Could not select Modern directly");
+    options.presentation.repair_guide = false;
+    press(accept);
+    require(press(accept) == Change::none && !options.presentation.repair_guide,
+            "Accepting the current mode reset custom assists");
+    press(accept);
+    press(up);
+    require(press(accept) == Change::settings && options.gameplay == GameplayMode::classic,
+            "The game mode list did not start on Modern");
     require(press(right) == Change::settings && options.gameplay == GameplayMode::modern, "Live mode switch failed");
     press(right);
     press(accept);
@@ -219,6 +236,19 @@ void run() {
     press(0xc8);
     require(press(0x1c) == NativeMenuChange::switch_campaign && options.gameplay == GameplayMode::arcade,
             "Arcade switch did not require confirmation");
+    menu.open(frontend);
+    press(0xd0);
+    press(0x1c);
+    press(0x1c);
+    press(0xc8);
+    press(0x1c);
+    press(0x1c);
+    require(options.gameplay == GameplayMode::arcade, "Cancelling the mode list confirmation switched pilots");
+    press(0x1c);
+    press(0xc8);
+    require(press(0x1c) == NativeMenuChange::switch_campaign && options.gameplay == GameplayMode::modern,
+            "Could not choose Modern directly from Arcade");
+    set_gameplay(options, GameplayMode::arcade);
     menu.open({false, false, {false, false, false, true}});
     menu.show_slots();
     press(0xcb);
@@ -233,6 +263,11 @@ void run() {
     press(0x1c);
     press(0xcb);
     require(options.gameplay == GameplayMode::classic, "Changed simulation during a mission");
+    press(0x1c);
+    press(0xd0);
+    press(0xd0);
+    require(press(0x1c) == NativeMenuChange::none && options.gameplay == GameplayMode::classic,
+            "The mode list allowed an Arcade switch during a mission");
     menu.open();
     options.audio.music = 35;
     options.presentation.flashes = 75;

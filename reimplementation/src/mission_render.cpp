@@ -294,14 +294,23 @@ public:
         }
         const auto palette = directory_.at(11003).offset;
         std::copy_n(bytes_.begin() + palette, palette_bytes, frame_.palette.begin());
-        const auto& player = *std::find_if(state.entities.begin(), state.entities.end(), [&](const EntityState& entity) {
-            return entity.slot == state.player;
-        });
-        const auto& w = player.words;
+        const auto find_actor = [&](int slot) {
+            return std::find_if(state.entities.begin(), state.entities.end(), [slot](const EntityState& entity) {
+                return entity.slot == slot;
+            });
+        };
+        auto subject = find_actor(state.player);
+        const auto& player = subject->words;
+        // Only the forward exchange holds the camera on the pad during the spin.
+        if (player[26] == static_cast<int>(Behavior::alien_change) && player[20] >= 102 && player[20] <= 106) {
+            const auto pad = find_actor(player[23]);
+            if (pad != state.entities.end()) { subject = pad; }
+        }
+        const auto& w = subject->words;
         if (effect_quality_ == CombatEffectQuality::high && w[26] == static_cast<int>(Behavior::helicopter) &&
             state.flight.craft == CraftKind::helicopter && state.flight.control == PlayerControl::normal &&
             state.finish == FinishKind::none && w[2] > 0) {
-            rotor_ = &player;
+            rotor_ = &*subject;
         }
         const int yaw = w[13] & angle_mask;
         Vector at{static_cast<float>(shift(w[7], 8) + shift(sine(yaw), 1)),
@@ -333,7 +342,7 @@ public:
             if (timing.frames_per_second < 4) { throw std::runtime_error("Camera frame rate must be at least four"); }
             constexpr float half_world = 20000.0f, world_size = 32768.0f;
             if (timing.pass == RenderPass::commit) {
-                if (retained->followed == player.slot) {
+                if (retained->followed == subject->slot) {
                     const float gain = 1.0f / (timing.frames_per_second / 4);
                     const std::array<float, 3> ideal_at{at.x, at.y, at.z}, ideal_position{position.x, position.y, position.z};
                     for (std::size_t i = 0; i < 3; ++i) {
@@ -355,7 +364,7 @@ public:
                     }
                     retained->tilt = static_cast<float>(retained->tilt + (static_cast<double>(tilt) - retained->tilt) / timing.frames_per_second);
                 } else {
-                    retained->followed = player.slot;
+                    retained->followed = subject->slot;
                     retained->target = {at.x, at.y, at.z};
                     retained->position = {position.x, position.y, position.z};
                     retained->tilt = tilt;
@@ -396,7 +405,7 @@ public:
         const bool ground_view = ground_vehicle(state.flight.craft) &&
                                  (orbit.yaw || orbit.pitch || state.steering.aligning);
         const bool orbiting = !retained_->hold_position && (state.camera_flight || ground_view);
-        if (orbiting) { orbit_camera(position, at, player, state); }
+        if (orbiting) { orbit_camera(position, at, *subject, state); }
         if (!retained_->hold_position && (orbiting || presentation_.camera_motion != full_presentation_intensity)) {
             float clearance = 0;
             const int x = static_cast<int>(position.x * 256), z = static_cast<int>(position.z * 256);

@@ -10,7 +10,7 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 TITLE = "OpenSWIV3D"
-VERSION = "0.1.0-alpha.9"
+VERSION = "0.1.0-alpha.10"
 DOCS = ("README.md", "BUILDING.md", "NOTICE.md", "TESTING.md", "LICENSE", "Play.cmd", "CHANGELOG.md")
 PLAYER_FILES = ("swiv3d_player.exe", "swiv3d_smacker.dll")
 BUILD_PATH = re.compile(rb"[A-Z]:[\\/][ -~]+\.(?:pdb|cpp|c|hpp|h)\x00", re.IGNORECASE)

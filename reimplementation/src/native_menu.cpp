@@ -246,8 +246,14 @@ NativeMenuChange NativeMenu::back() {
 }
 
 NativeMenuChange NativeMenu::change_mode(int direction, NativeOptions& options) {
-    const auto next = static_cast<GameplayMode>(
-        cycle(static_cast<int>(options.gameplay), gameplay_labels.size(), direction ? direction : 1));
+    if (page_ != Page::mode && !direction) {
+        enter(Page::mode);
+        selection_ = static_cast<std::size_t>(options.gameplay);
+        return NativeMenuChange::none;
+    }
+    const auto next = page_ == Page::mode ? static_cast<GameplayMode>(selection_) :
+        static_cast<GameplayMode>(cycle(static_cast<int>(options.gameplay), gameplay_labels.size(), direction));
+    if (next == options.gameplay) { return back(); }
     if (next == GameplayMode::arcade || options.gameplay == GameplayMode::arcade) {
         if (!actions_.switch_campaign) {
             notice("Switch Arcade at main menu");
@@ -256,6 +262,7 @@ NativeMenuChange NativeMenu::change_mode(int direction, NativeOptions& options) 
         pending_mode_ = next;
         return confirm(NativeMenuChange::switch_campaign);
     }
+    if (page_ == Page::mode) { back(); }
     set_gameplay(options, next);
     return NativeMenuChange::settings;
 }
@@ -309,6 +316,9 @@ NativeMenuChange NativeMenu::update(const KeyboardState& keys, NativeOptions& op
         return NativeMenuChange::none;
     }
     using Change = NativeMenuChange;
+    if (page_ == Page::mode) {
+        return accept ? change_mode(0, options) : Change::none;
+    }
     if (page_ == Page::home) {
         if (selection_ == 3 && (direction || accept)) { return change_mode(direction, options); }
         if (selection_ == 4 && (direction || accept)) {
@@ -416,6 +426,7 @@ std::size_t NativeMenu::count() const {
     }
     if (page_ == Page::pause) { return 12; }
     if (page_ == Page::home) { return 9; }
+    if (page_ == Page::mode) { return gameplay_labels.size() + 1; }
     if (page_ == Page::settings) { return 7; }
     if (page_ == Page::practice) { return actions_.vehicles.size() + 1; }
     if (page_ == Page::pilots) { return actions_.pilots.size() + 2; }
@@ -709,6 +720,13 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
             const auto row = static_cast<std::size_t>(display_row(index));
             rows.emplace_back(labels[row], values[row]);
         }
+    } else if (page_ == Page::mode) {
+        for (std::size_t i = 0; i < gameplay_labels.size(); ++i) {
+            rows.emplace_back(gameplay_labels[i], i == static_cast<std::size_t>(options.gameplay) ? "Current" : "");
+        }
+        rows.emplace_back("Back", "");
+        constexpr std::array descriptions{"Original gameplay", "Optional HUD assists", "Separate Arcade pilots"};
+        if (selection_ < descriptions.size()) { centered(descriptions[selection_], 257); }
     } else if (page_ == Page::gameplay) {
         const auto& hud = options.presentation;
         rows = {{"Mode", gameplay_labels.at(static_cast<std::size_t>(options.gameplay))},
@@ -810,6 +828,7 @@ MissionFrame NativeMenu::render(const Archive& globals, const NativeOptions& opt
              : page_ == Page::replays || page_ == Page::library ? "Replays"
              : page_ == Page::display         ? "Native Options"
              : page_ == Page::gameplay      ? "Gameplay"
+             : page_ == Page::mode          ? "Game mode"
              : page_ == Page::pause         ? "Mission paused"
              : page_ == Page::confirm       ? "Are you sure?"
              : page_ == Page::controller    ? "Controls"

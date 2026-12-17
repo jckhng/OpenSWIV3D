@@ -5,10 +5,10 @@ leave the original game directory in a separate location. Use a fresh Windows
 user profile for the test. Start without installing development tools or a
 Visual C++ redistributable. Compare the ZIP hash with its .sha256 file.
 
-    Get-FileHash -Algorithm SHA256 .\OpenSWIV3D-0.1.0-alpha.9-windows-sdl-x64.zip
+    Get-FileHash -Algorithm SHA256 .\OpenSWIV3D-0.1.0-alpha.10-windows-sdl-x64.zip
 
 First run the extracted player with the game folder and --inspect.
-Test the 17-mission DOS campaign first. Record the experimental 25-mission
+Test the 17-mission DOS campaign first. Record the 25-mission
 Assault campaign separately if available. A successful inspection checks
 the data and loader. Continue with the interactive checks below.
 
@@ -137,6 +137,11 @@ the data and loader. Continue with the interactive checks below.
 28. With CD music, preview a save, switch slots quickly, load and return to
     the menu. Verify that an unrelated disc or a damaged save is rejected.
     Switch editions twice and confirm audio and pilot isolation.
+29. In Assault, use Continue after First Contact and check the Land Speeder
+    inventory. At a vehicle exchange, suspend during the lift, resume, then
+    check the launch direction and controls. In the last mission, stay near
+    the boss through a volley, drone launch and return. Destroy the core,
+    then all three parts. Check the score, results and ending.
 
 Record the package SHA-256, Windows version, data edition and result for each
 step. Include controller and audio hardware if you used them.
