@@ -73,7 +73,7 @@ the data and loader. Continue with the interactive checks below.
     resume and check that no input leaked through. Check that collecting a
     visible pickup removes its marker.
 
-14. Follow the [original file checklist](README.md#original-game-files)
+14. Follow the [original file checklist](docs/INSTALL.md#original-game-files)
     in a fresh folder for each edition. Run `--inspect` and record the data ID.
     Expect 17 missions and 14 movies for DOS, or 25 missions and 17 required
     movies for Assault. The tested Assault disc reports 18 with `LOSE.SMK`.
@@ -104,7 +104,8 @@ the data and loader. Continue with the interactive checks below.
     Compare with Enhanced Plus at the same position and health.
 19. On Save replay select Mission, play over a minute and verify playback
     from the start. Select Auto full and reach results. Verify that mission
-    file with the command in the README. Check both editions separately.
+    file with the [replay command](docs/SAVES.md#mission-replays).
+    Check both editions separately.
 
 20. Change graphics with a custom selection of Modern assists. Check that
     each toggle persists, and that enabling Classic disables all assists.

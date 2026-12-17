@@ -1,0 +1,136 @@
+# Menus and gameplay
+
+[OpenSWIV3D](../README.md) · alpha.10 development build
+
+## Native host options
+
+Classic starts with the original menus. Modern and Arcade start at the
+native main menu. Press **Alt+N** or **Select/Back** at the original pilot
+selection or main menu to open it. Choose **Pilots / DOS menu** to return.
+
+- **New campaign** opens name entry with Keyboard controls. Twin stick
+  works with this pilot. **Continue** lists active pilots and save slots.
+- **Practice** starts a mission with a temporary pilot. Choose Helicopter,
+  Buggy, Ski or Hovercraft. Assault also offers Land Speeder and Skimmer.
+  Practice leaves campaign pilots, manual saves and Arcade retries alone.
+- **Game mode** changes the rules. **Campaign** switches between two
+  configured editions in the same window. Each keeps its own preferences
+  and progress. The selected mode carries across the switch.
+
+See [installation](INSTALL.md#use-both-campaigns) to configure both editions.
+
+## Pause and change settings
+
+During a mission press **Start**, **Select/Back** or **Alt+N** to pause.
+Choose Controls, Graphics, Audio, Gameplay or Accessibility directly. From
+the main menu these pages are under **Settings**. Use arrows or the D-pad
+to navigate, left/right to adjust, Enter/A to select and Esc/B to go back.
+Settings apply and save immediately. Choose Resume or press Alt+N to play.
+The main menu runs the installation's demo in the background. Set
+**Accessibility > Camera motion** to zero to freeze it. The pause menu
+shows a still frame. Navigation sounds follow the master and effects levels.
+
+See [language, graphics and audio](SETTINGS.md) and [vehicle controls](CONTROLS.md).
+
+## Game modes
+
+Choose **Game mode** on the main menu or **Gameplay > Mode** during play.
+
+| Mode | Rules and assists | Pilots and saves |
+| --- | --- | --- |
+| Classic (default) | Original rules and HUD | Shared with Modern |
+| Modern | Original combat rules, camera-relative ground steering and three optional HUD assists | Shared with Classic |
+| Arcade | Modern controls and HUD, camera-assisted targeting, destruction bonuses, ground armour and recovery saves | Separate for each edition |
+
+Switch between Classic and Modern during play. Enabling an assist in Classic
+selects Modern. Switching into or out of Arcade asks for confirmation,
+ends the active mission and reloads the pilot list. Save first to resume
+later. You may need to create a separate Arcade pilot.
+
+### HUD assists
+
+**Objective guide** adds the distance in map tiles to the target selected by
+the original compass. A gold diamond marks that target within 20 tiles.
+**Pickup markers** put white chevrons over nearby available items within 10
+tiles. Toggle each assist independently. Critical repair information takes
+priority over the objective distance.
+
+**Repair guide** points to supplies when you need them. Below 40%
+health a green cross on the radar points towards an active repair pickup.
+Below 20% the cross pulses and the HUD shows an approximate distance in
+map tiles. Set **Flashes** to zero to disable the pulse. A second cross
+marks the pickup on screen within 12 tiles. Guidance clears on recovery.
+
+Airborne vehicles get a direct bearing across map boundaries. Ground vehicles
+get a direction along a short route that avoids sharp height changes and
+damaging water. The route estimates terrain passability. Buildings, enemies
+and vehicle handling can still block it. The guide ignores hidden rewards
+and pickups already being collected.
+
+### Arcade rules
+
+With Camera or Vehicle ground controls, hold fire to select a nearby enemy
+or destructible objective in the direction you are looking. Pan to change
+targets. Keep firing as the camera returns to track the same target
+behind you. A ring marks the target and a dotted radar line with a
+diamond shows its bearing. With no target, primary fire follows your
+view horizontally. Release fire for a second to drop the lock.
+
+In the buggy, keyboard and Pilot use automatic selection ahead. **Drive + aim** and
+**Classic** keep manual control. Specials are unchanged.
+
+- Link scored destructions within three seconds. Each additional hit adds
+  25% to its score, up to double points from the fifth hit onwards.
+- Every fourth credited destruction can drop a small repair when damaged.
+  Drops require a repair model and spare object slots. Bonus repairs do
+  not count towards mission pickup or secret totals.
+- Ordinary supplies have 50% more pickup range. Objective items retain
+  their original range. Ground vehicles take up to 25% less collision
+  damage. Water and other environmental hazards still apply.
+- After ten seconds, Arcade can remember a position while you have control
+  and at least half health. It refreshes that position at most every 30
+  seconds. Defeat saves the latest eligible position to **Retry**.
+  Open **Save / Load** or **Continue > Load save slot**, select **Retry** with left/right and
+  choose **Load mission**. Check the preview first. If a run had no eligible
+  position, the previous retry file remains. Continue follows the original
+  campaign rules.
+
+Arcade uses an `arcade` subfolder for its pilot file, manual slots, retry
+checkpoint and replays. Each edition keeps its own settings. Classic and
+Modern cannot load Arcade snapshots, and vice versa.
+
+## Tactical map
+
+Open **Tactical map** from the mission pause screen with Select/Back or Alt+N.
+The map centres on your vehicle, with north up and a white heading line.
+Left/right or A cycles 1x, 2x and 4x zoom. Up/down switches between discovered
+and all available vehicle stations. A cyan H marks a helicopter and a yellow
+square marks a ground vehicle. Green crosses show nearby or previously spotted
+pickups still on the map. Orange diamonds show the current objective group.
+B or Esc returns to pause. Discovery resets on mission load, restart or
+resume from a slot and does not change the save format.
+
+## Test later missions
+
+At New Player, enter `SWIV!AndLetDie`, press Enter, then enter an ordinary
+pilot name. Choose Test Levels from the main menu. F12 opens the original
+three-page equipment menu during test play. Test Levels resets inventory for
+each mission and follows the original test-mode profile rules.
+
+## Alpha limitations
+
+- A normal-inventory clear and carry into the next mission, and an
+  uninterrupted run through all 17 missions, are unverified. Controlled
+  boss, vehicle and successor tests cover selected later-game paths.
+- Exact mixed audio, display and interrupt timing are still under
+  investigation. XInput has injected-input coverage. Physical controllers
+  need playtesting.
+- The Windows x64 build uses Win32 by default. The optional SDL2 host
+  supports Linux GLES and a separate Windows desktop OpenGL build. Handheld testing is pending.
+- Further original shortcut, menu and presentation branches need coverage.
+  Queued menu confirmation has the original four-draw guard. Editor input
+  and cancellation follow their owner-specific rules.
+
+For a bug report, include the version, Windows version, original data edition,
+mission, craft, controller type, and steps to reproduce. Keep original files,
+personal profiles and captures private.

@@ -102,6 +102,8 @@ def main():
     output.mkdir(parents=True)
     copy_files(docs, output, (name for name in DOCS if name != "Play.cmd" or args.kind != "h700"))
     copy_files(PROJECT, output, (
+        "docs/INSTALL.md", "docs/GAMEPLAY.md", "docs/CONTROLS.md",
+        "docs/SETTINGS.md", "docs/SAVES.md",
         "docs/DEVELOPMENT.md", "docs/RELEASE_AUDIT.md",
         "docs/enhancement-plan.json", "docs/ASSET_PACKS.md",
     ))
