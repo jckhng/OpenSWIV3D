@@ -19,6 +19,12 @@ enum class GameplayMode { classic, modern, arcade };
 enum class ReplayLength { recent, mission, automatic };
 enum class MotionMode { original, smooth };
 
+struct MenuPointer {
+    int x = -1, y = -1, wheel = 0;
+    bool click = false, back = false;
+    void point(int client_x, int client_y, int width, int height, DisplayScaling scaling);
+};
+
 struct DisplayViewport {
     int x, y, width, height;
 };
@@ -91,8 +97,9 @@ void set_gameplay(NativeOptions& options, GameplayMode mode);
 struct Installation {
     std::filesystem::path game, cue;
 };
-Installation load_installation(const std::filesystem::path& path);
-void save_installation(const std::filesystem::path& path, const Installation& installation);
+Installation load_installation(const std::filesystem::path& path, Installation* alternate = nullptr);
+void save_installation(const std::filesystem::path& path, const Installation& installation,
+                       const Installation& alternate = {});
 
 void validate_native_options(const NativeOptions& options);
 void validate_native_options_destination(const std::filesystem::path& path,

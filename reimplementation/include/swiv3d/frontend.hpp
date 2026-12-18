@@ -128,10 +128,12 @@ struct GameLanguage {
     std::string label;
 };
 
+inline constexpr std::size_t pilot_name_limit = 15;
 struct CampaignPilot {
     unsigned slot;
     std::string name;
     unsigned level;
+    bool completed = false;
 };
 
 // Semantic frontend with retained landscape animation clocks. The caller supplies
@@ -145,6 +147,10 @@ public:
     // Count completed menu draws before delivering live queued keys.
     void presented();
     std::vector<CampaignPilot> campaign_pilots();
+    std::vector<CampaignPilot> pilot_roster();
+    unsigned add_pilot(const std::string& name);
+    void rename_pilot(unsigned slot, const std::string& name);
+    void delete_pilot(unsigned slot);
     void create_campaign_pilot();
     std::vector<GameLanguage> languages() const;
     void launch_campaign(unsigned slot, std::optional<unsigned> language = {});

@@ -605,10 +605,18 @@ void resources(swiv3d::host::GlesRenderer& gpu, const std::filesystem::path& gam
             RenderTiming sight;
             sight.pass = RenderPass::preview;
             sight.resolution = RenderResolution::r1280x720;
-            const auto software = detail::render_session(fixture, sight);
-            sight.output = RenderOutput::commands;
-            gpu.render(detail::render_session(fixture, sight));
-            require(gpu.pixels() == software.pixels, "Ground aim HUD differs between software and GPU");
+            // The ski view puts a ridge on the middle terrain band boundary.
+            // Check the world first so a missing column cannot hide behind the HUD.
+            for (auto overlays : {OverlayMode::none, OverlayMode::mission}) {
+                sight.overlays = overlays;
+                sight.output = RenderOutput::pixels;
+                const auto software = detail::render_session(fixture, sight);
+                sight.output = RenderOutput::commands;
+                gpu.render(detail::render_session(fixture, sight));
+                require(gpu.pixels() == software.pixels, overlays == OverlayMode::none
+                    ? "Ground aim world differs between software and GPU"
+                    : "Ground aim HUD differs between software and GPU");
+            }
         }
         std::cout << filename << " twenty-six test-level colour/depth combinations exact\n";
     }

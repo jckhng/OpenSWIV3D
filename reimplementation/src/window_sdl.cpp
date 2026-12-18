@@ -151,9 +151,11 @@ public:
         SDL_GL_MakeCurrent(window_, context_);
     }
 
-    void present(const MissionFrame& frame, int width, int height, DisplayScaling scaling) {
+    void present(const MissionFrame& frame, int width, int height, DisplayScaling scaling,
+                 std::chrono::steady_clock::time_point deadline) {
         std::unique_lock<std::mutex> guard(mutex_);
         frame_ = &frame;
+        deadline_ = deadline;
         width_ = width;
         height_ = height;
         scaling_ = scaling;
@@ -188,9 +190,14 @@ private:
                 changed_.notify_one();
                 break;
             }
+            const auto deadline = deadline_;
             frame_ = nullptr;
             guard.unlock();
             changed_.notify_one();
+            // The caller can prepare the next frame while we hold an early swap.
+            if (deadline != std::chrono::steady_clock::time_point{}) {
+                std::this_thread::sleep_until(deadline);
+            }
             SDL_GL_SwapWindow(window_);
             stats_.presented(size);
             guard.lock();
@@ -207,6 +214,7 @@ private:
     std::condition_variable changed_;
     bool ready_ = false, active_ = false, stopping_ = false;
     const MissionFrame* frame_ = nullptr;
+    std::chrono::steady_clock::time_point deadline_{};
     int width_ = 0, height_ = 0;
     DisplayScaling scaling_{};
     std::exception_ptr failure_;
@@ -301,6 +309,23 @@ public:
                     bounds();
                 }
                 break;
+            case SDL_MOUSEWHEEL:
+                pointer_.wheel = event.wheel.y;
+                break;
+            case SDL_MOUSEMOTION:
+            case SDL_MOUSEBUTTONDOWN: {
+                if (!focused_) { break; }
+                const bool motion = event.type == SDL_MOUSEMOTION;
+                int width, height;
+                SDL_GetWindowSize(window_.get(), &width, &height);
+                pointer_.point(motion ? event.motion.x : event.button.x, motion ? event.motion.y : event.button.y,
+                               width, height, options_.scaling);
+                if (!motion) {
+                    pointer_.click = event.button.button == SDL_BUTTON_LEFT;
+                    pointer_.back = event.button.button == SDL_BUTTON_RIGHT;
+                }
+                break;
+            }
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
                 const bool down = event.type == SDL_KEYDOWN;
@@ -400,11 +425,13 @@ public:
     RenderBackend backend() const { return options_.renderer; }
     std::string graphics_driver() const { return driver_; }
 
+    MenuPointer take_menu_pointer() { return std::exchange(pointer_, {}); }
     bool take_native_menu_request() {
         const bool pause = pad_.take_pause();
         return std::exchange(native_menu_requested_, false) || pause;
     }
     void release_input() {
+        pointer_ = {};
         pad_.release_input();
         time_reset_ = true;
     }
@@ -431,13 +458,13 @@ public:
     void input_mode(InputMode mode) { pad_.input_mode(mode); }
     void dispatched() { pad_.dispatched(); }
 
-    void present(const MissionFrame& frame) {
+    void present(const MissionFrame& frame, [[maybe_unused]] std::chrono::steady_clock::time_point deadline) {
         if (gpu_) {
             int width = 0, height = 0;
             SDL_GL_GetDrawableSize(window_.get(), &width, &height);
 #ifdef _WIN32
             if (worker_) {
-                worker_->present(frame, width, height, options_.scaling);
+                worker_->present(frame, width, height, options_.scaling, deadline);
                 return;
             }
 #endif
@@ -582,6 +609,7 @@ private:
     std::vector<std::uint32_t> pixels_;
     NativeInput inputs_;
     PadInput pad_{inputs_, options_.controller};
+    MenuPointer pointer_;
     bool native_menu_requested_ = false;
     EscapeAction escape_ = EscapeAction::quit;
     bool open_ = true, focused_ = true, time_reset_ = false;
@@ -589,6 +617,7 @@ private:
 
 Window::Window(NativeOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {}
 Window::~Window() = default;
+MenuPointer Window::take_menu_pointer() { return impl_->take_menu_pointer(); }
 bool Window::take_native_menu_request() { return impl_->take_native_menu_request(); }
 void Window::configure(const NativeOptions& options) { impl_->configure(options); }
 void Window::release_input() { impl_->release_input(); }
@@ -604,8 +633,8 @@ bool Window::focused() const {
 KeyboardState Window::keys() const {
     return impl_->keys();
 }
-void Window::present(const MissionFrame& frame) {
-    impl_->present(frame);
+void Window::present(const MissionFrame& frame, std::chrono::steady_clock::time_point deadline) {
+    impl_->present(frame, deadline);
 }
 void Window::escape_action(EscapeAction action) {
     impl_->escape_action(action);

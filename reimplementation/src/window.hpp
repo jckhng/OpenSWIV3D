@@ -3,6 +3,7 @@
 #include "swiv3d/mission.hpp"
 #include "native_options.hpp"
 #include "pad_input.hpp"
+#include <chrono>
 #include <string>
 
 namespace swiv3d::host {
@@ -32,7 +33,7 @@ public:
     bool poll();
     bool focused() const;
     KeyboardState keys() const;
-    void present(const MissionFrame& frame);
+    void present(const MissionFrame& frame, std::chrono::steady_clock::time_point deadline = {});
     void escape_action(EscapeAction action);
     NativeOptions options() const;
     bool take_time_reset();
@@ -42,6 +43,7 @@ public:
     void dispatched();
     void release_input();
     bool take_native_menu_request();
+    MenuPointer take_menu_pointer();
     void configure(const NativeOptions& options);
     void gameplay_bindings(const std::array<std::uint32_t, 11>& bindings);
 #ifndef SWIV3D_SDL_HOST

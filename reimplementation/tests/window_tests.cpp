@@ -277,6 +277,13 @@ void test_native_controls() {
     api = {};
     {
         Window window;
+        auto options = window.options();
+        options.game_language = 1;
+        window.configure(options);
+        require(menu_entry({L"&Options", L"&Son", L"&Musique (CD)", L"10%"}).checked,
+                "Localized menu lost audio selection");
+        options.game_language.reset();
+        window.configure(options);
         key(WM_KEYDOWN, VK_UP, 0xc8);
         select_menu(window, {L"&Native", L"&Audio", L"&Music (CD)", L"50%"});
         require(window.options().audio.music == 50 && window.options().audio.effects == 100 &&
@@ -562,6 +569,13 @@ HMENU CreatePopupMenu() {
     return menu;
 }
 HMENU CreateMenu() { api.root_menu = CreatePopupMenu(); return api.root_menu; }
+int GetMenuItemCount(HMENU menu) { return static_cast<int>(api.menus.at(menu).size()); }
+BOOL SetMenuItemInfoW(HMENU menu, UINT index, BOOL position, const MENUITEMINFOW* info) {
+    if (!position || info->fMask != MIIM_STRING) { return FALSE; }
+    api.menus.at(menu).at(index).label = info->dwTypeData;
+    return TRUE;
+}
+BOOL DrawMenuBar(HWND) { return TRUE; }
 BOOL AppendMenuW(HMENU menu, UINT flags, UINT_PTR id, const wchar_t* label) {
     const bool popup = (flags & MF_POPUP) != 0;
     api.menus.at(menu).push_back({popup ? 0U : static_cast<UINT>(id), popup ? reinterpret_cast<HMENU>(id) : nullptr, label});

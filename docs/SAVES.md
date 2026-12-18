@@ -1,6 +1,6 @@
 # Pilots, saves and replays
 
-[OpenSWIV3D](../README.md) · alpha.10 prerelease
+[OpenSWIV3D](../README.md) · alpha.11 prerelease
 
 ## Pilots and Continue
 
@@ -37,10 +37,15 @@ active, the matching CUE/BIN pair. Unsupported, damaged or mismatched snapshots
 produce an error and preserve the running session. The interactive player
 checks the CD image in the background. It reuses the result while the image
 path, size and modification time match. Restart after replacing disc files.
-This build writes version 10
-suspends for Classic and Modern and version 11 for Arcade. Both store the
-ground and flight camera state. Earlier versions 1–9 remain readable with
-their respective rules. Keep separate saves if you switch to an older build.
+This build writes version 12 suspends for Classic and Modern and version
+13 for Arcade. Both include the mission statistics and camera state.
+Versions 1–11 remain readable with their respective rules. Older saves
+start tracking scenery, enemies and destruction chains on resume.
+Keep separate saves if you switch to an older build.
+
+[Mission records](GAMEPLAY.md#mission-records) are stored in
+`mission-records.txt` beside the manual slots. Back up this file to keep
+medals, personal bests and mission replay access.
 
 ## Mission replays
 

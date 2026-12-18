@@ -6,7 +6,7 @@
 
 namespace swiv3d::detail {
 struct ShadowVertex {
-    double x, y, u, v;
+    double x, y, u, v, depth = 0;
 };
 
 template <class Draw>
@@ -20,7 +20,8 @@ void shadow_columns(std::array<ShadowVertex, 3> vertices, RasterRect clip, Draw 
     const auto first = [](double edge) { return static_cast<int>(std::ceil(edge - 0.5)); };
     const auto edge = [](const ShadowVertex& a, const ShadowVertex& b, double x) {
         const double t = (x - a.x) / (b.x - a.x);
-        return ShadowVertex{x, a.y + (b.y - a.y) * t, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t};
+        return ShadowVertex{x, a.y + (b.y - a.y) * t, a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t,
+                            a.depth + (b.depth - a.depth) * t};
     };
     const int end = std::min(first(right.x), clip.x + clip.width);
     for (int x = std::max(first(left.x), clip.x); x < end; ++x) {
@@ -50,7 +51,7 @@ void shadow_columns(std::array<ShadowVertex, 3> vertices, RasterRect clip, Draw 
             span.du = static_cast<int>(std::round(du * texel));
             span.dv = static_cast<int>(std::round(dv * texel));
         }
-        draw(span);
+        draw(span, std::min(top.depth, bottom.depth));
     }
 }
 }

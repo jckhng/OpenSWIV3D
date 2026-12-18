@@ -25,10 +25,9 @@ exit /b %errorlevel%
 exit /b %errorlevel%
 
 :last
-if not exist "%LOCALAPPDATA%\OpenSWIV3D\installation.txt" goto usage
 if not exist "%~dp0swiv3d_player.exe" goto package
 if not exist "%~dp0swiv3d_smacker.dll" goto package
-"%~dp0swiv3d_player.exe" --last-install --frontend %renderer% --profile "%profile%"
+"%~dp0swiv3d_player.exe" --last-install --frontend --native-menu %renderer% --profile "%profile%"
 exit /b %errorlevel%
 
 :data

@@ -30,6 +30,11 @@ std::string bytes(const std::filesystem::path& path) {
 
 void test_options(const std::filesystem::path& directory) {
     using namespace swiv3d::host;
+    MenuPointer pointer;
+    pointer.point(640, 360, 1280, 720, DisplayScaling::aspect);
+    require(pointer.x == 160 && pointer.y == 200, "Pointer missed the menu center");
+    pointer.point(10, 360, 1280, 720, DisplayScaling::aspect);
+    require(pointer.x == -1, "Letterbox clicked a menu item");
     const auto install = directory / "Profile/installation.txt";
     const auto game = directory / "Game & Music (test)";
     const auto cue = game / "disc 1.cue";
@@ -42,6 +47,17 @@ void test_options(const std::filesystem::path& directory) {
     rejects([&] { save_installation(cue, {game, cue}); });
     rejects([&] { save_installation(install, {game, game / "missing.cue"}); });
     require(load_installation(install).cue == cue, "Invalid launch replaced a good location");
+    const auto other = directory / "Second game";
+    std::filesystem::create_directories(other);
+    std::ofstream(other / "GLOBAL.BD") << "other";
+    save_installation(install, {game, cue}, {other, {}});
+    Installation alternate;
+    require(load_installation(install, &alternate).cue == cue && alternate.game == other, "Lost alternate game");
+    rejects([&] { save_installation(install, {game, cue}, {other, other / "absent.cue"}); });
+    require(load_installation(install, &alternate).game == game && alternate.game == other, "Bad setup replaced good paths");
+    save_installation(install, {game, cue});
+    load_installation(install, &alternate);
+    require(alternate.game.empty(), "Legacy config retained a stale alternate");
     std::filesystem::remove(cue);
     rejects([&] { load_installation(install); });
     save_installation(install, {game, {}});

@@ -134,6 +134,14 @@ int StretchDIBits(HDC, int, int, int, int, int, int, int, int, const void*, cons
 void PostQuitMessage(int);
 HMENU CreateMenu();
 HMENU CreatePopupMenu();
+struct MENUITEMINFOW {
+    UINT cbSize, fMask;
+    wchar_t* dwTypeData;
+};
+constexpr UINT MIIM_STRING = 0x40;
+int GetMenuItemCount(HMENU);
+BOOL SetMenuItemInfoW(HMENU, UINT, BOOL, const MENUITEMINFOW*);
+BOOL DrawMenuBar(HWND);
 BOOL AppendMenuW(HMENU, UINT, UINT_PTR, const wchar_t*);
 BOOL DestroyMenu(HMENU);
 BOOL IsMenu(HMENU);
@@ -151,3 +159,8 @@ HMONITOR MonitorFromWindow(HWND, DWORD);
 HMONITOR MonitorFromPoint(POINT, DWORD);
 BOOL GetMonitorInfoW(HMONITOR, MONITORINFO*);
 int MessageBoxA(HWND, const char*, const char*, UINT);
+
+#define WM_MOUSEMOVE 0x0200
+#define WM_LBUTTONDOWN 0x0201
+#define WM_RBUTTONDOWN 0x0204
+#define WM_MOUSEWHEEL 0x020A

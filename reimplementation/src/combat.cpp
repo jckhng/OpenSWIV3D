@@ -137,7 +137,8 @@ void Combat::effect(EntityState& actor, Behavior behavior, int frame) {
     if (behavior == Behavior::explosion) { sound(result, 1001); }
     if (behavior == Behavior::aircraft_explosion) { sound(result, 1003); }
     if (visual_effect_) {
-        visual_effect_(result, behavior);
+        // The hit sprite has no velocity. Retain the incoming shot direction for its sparks.
+        visual_effect_(behavior == Behavior::bang ? actor : result, behavior);
     }
 }
 
@@ -258,6 +259,9 @@ void Combat::kill_player(EntityState& player) {
 void Combat::award(const EntityState& actor, int score) {
     const auto& owner = entity(entity(entity(actor.words[22]).words[23]).words[23]);
     if ((owner.words[1] & 0x20c) != 0x204) { return; }
+    if (state_.finish == FinishKind::none) {
+        state_.statistics.credit(actor.words[26] == static_cast<int>(Behavior::pose), state_.tick);
+    }
     if (state_.rules == RuleSet::original || state_.finish != FinishKind::none) {
         state_.score += score;
         return;

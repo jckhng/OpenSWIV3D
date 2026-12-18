@@ -1,15 +1,21 @@
 # Menus and gameplay
 
-[OpenSWIV3D](../README.md) · alpha.10 prerelease
+[OpenSWIV3D](../README.md) · alpha.11 prerelease
 
 ## Native host options
 
-Classic starts with the original menus. Modern and Arcade start at the
-native main menu. Press **Esc**, **Alt+N** or **Select/Back** at the original pilot
-selection or main menu to open it. Choose **Pilots / DOS menu** to return.
+Opening the Windows player without arguments starts the native main menu.
+A direct launch with a game path in Classic starts the original menus. Press **Esc**, **Alt+N** or **Select/Back** at the original pilot
+selection or main menu to open it. Choose **Original DOS menu** to return.
 
-- **New campaign** opens name entry with Keyboard controls. Twin stick
-  works with this pilot. **Continue** lists active pilots and save slots.
+- **New campaign** creates a keyboard pilot compatible with twin stick.
+  Type a name and press Enter or pick letters with the D-pad and A.
+  X erases a letter. Select **Start** to launch.
+- **Manage pilots** renames or deletes pilots, including completed ones.
+  Deletion removes the pilot and its checkpoints. Manual saves and shared mission records remain.
+- **Continue** lists active pilots. **Load save slot** and **Replays** also
+  work directly from the main menu. Click to select, scroll to move between
+  rows and right-click to go back.
 - **Practice** starts a mission with a temporary pilot. Choose Helicopter,
   Buggy, Ski or Hovercraft. Assault also offers Land Speeder and Skimmer.
   Practice leaves campaign pilots, manual saves and Arcade retries alone.
@@ -18,6 +24,30 @@ selection or main menu to open it. Choose **Pilots / DOS menu** to return.
   and progress. The selected mode carries across the switch.
 
 See [installation](INSTALL.md#use-both-campaigns) to configure both editions.
+
+## Mission records
+
+Choose **Mission records** on the main menu to see completed missions.
+Select one to review the medal and personal bests. **Replay mission** uses
+a temporary pilot with the mission's starting inventory. It can improve
+your records without advancing or replacing your campaign. Vehicle practice,
+losses and cheat-mode missions do not unlock records.
+
+Existing pilots unlock earlier missions immediately. Personal bests and medals
+start with this build. Each edition keeps separate records for
+Arcade and for the shared Classic/Modern rules. Pilots using the same rules
+share records. Best score, fastest time, destruction, enemies, secrets and
+longest chain can come from different attempts. Destruction measures your
+share of the mission's destructible scenery. Enemies count separately.
+The chain resets after three seconds without a credited destruction.
+
+Medals reward a single completed attempt. The highest earned medal stays.
+
+| Medal | Requirement |
+| --- | --- |
+| Bronze | Clear the mission |
+| Silver | Chain 3, destroy 50% of scenery, or find all secrets on a mission with secrets |
+| Gold | Chain 6, destroy 80% of scenery, or combine all secrets with a chain of 3 |
 
 ## Pause and change settings
 
@@ -95,10 +125,13 @@ In the buggy, keyboard and Pilot use automatic selection ahead. **Drive + aim** 
 - After ten seconds, Arcade can remember a position while you have control
   and at least half health. It refreshes that position at most every 30
   seconds. Defeat saves the latest eligible position to **Retry**.
-  Open **Save / Load** or **Continue > Load save slot**, select **Retry** with left/right and
-  choose **Load mission**. Check the preview first. If a run had no eligible
-  position, the previous retry file remains. Continue follows the original
-  campaign rules.
+  Choose **Retry checkpoint** after defeat to resume that attempt. A quick
+  second defeat offers the same checkpoint. **Restart mission** restores
+  the starting vehicle and inventory. **Main menu** returns home and
+  **View results** continues through the original results sequence.
+  If you die before a safe point, the previous file remains available under
+  **Load save slot > Retry**. Check its preview before loading. The defeat
+  menu only offers a checkpoint from the current attempt.
 
 Arcade uses an `arcade` subfolder for its pilot file, manual slots, retry
 checkpoint and replays. Each edition keeps its own settings. Classic and

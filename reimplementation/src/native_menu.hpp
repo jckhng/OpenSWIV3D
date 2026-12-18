@@ -1,6 +1,8 @@
 #pragma once
 
 #include "native_options.hpp"
+#include "menu_text.hpp"
+#include "mission_records.hpp"
 #include "swiv3d/mission.hpp"
 #include "tactical_map.hpp"
 #include <optional>
@@ -10,7 +12,8 @@ namespace swiv3d::host {
 
 enum class NativeMenuChange {
     none, settings, closed, suspend, save, resume, restart, map, save_replay, watch_replay, switch_campaign,
-    home, quit, pilots, new_campaign, continue_campaign, practice, edition, replay_file
+    home, quit, pilots, new_campaign, continue_campaign, practice, repeat_mission, edition, replay_file,
+    setup, rename_pilot, delete_pilot, retry
 };
 
 struct MenuChoice {
@@ -24,10 +27,14 @@ struct SessionActions {
     bool suspend = false, restart = false;
     std::array<bool, suspend_slot_count + 1> occupied{};
     bool home = false, practice = false;
+    bool setup = false, defeat = false, retry = false;
     std::string campaign;
     std::string alternate;
-    std::vector<MenuChoice> pilots, vehicles, recordings;
+    std::vector<MenuChoice> pilots, vehicles, recordings, roster;
+    MissionRecords records;
+    std::vector<std::string> levels;
     std::vector<GameLanguage> languages;
+    unsigned pilot_language = 0;
 };
 
 class NativeMenu {
@@ -36,18 +43,20 @@ public:
     void refresh_home(SessionActions actions);
     void show_map(TacticalMap map);
     void show_slots(NativeMenuChange initial = NativeMenuChange::none);
+    const std::string& pilot_name() const { return name_; }
     unsigned choice() const { return choice_; }
     bool at_home() const { return actions_.home; }
     void saved();
     std::size_t slot() const { return slot_; }
     bool take_preview_request() { return std::exchange(preview_requested_, false); }
     void preview(std::string caption, MissionFrame frame);
+    void error(const std::string& message, const std::string& fallback);
     void notice(std::string message) {
         notice_ = std::move(message);
     }
     void close();
     bool active() const { return active_; }
-    NativeMenuChange update(const KeyboardState& keys, NativeOptions& options);
+    NativeMenuChange update(const KeyboardState& keys, NativeOptions& options, MenuPointer pointer = {});
     void filter_devices(DeviceInput& devices);
     int take_sound() { return std::exchange(sound_, 0); }
     MissionFrame render(const Archive& globals, const NativeOptions& options, const MissionFrame* background = nullptr);
@@ -79,9 +88,16 @@ private:
     bool adjust(int direction, NativeOptions& options);
     enum class Page {
         display, gameplay, controller, accessibility, session, pause, confirm, map, graphics, audio, replays,
-        home, practice, pilots, library, settings, mode
+        home, practice, records, record, pilots, library, settings, mode, roster, pilot, name, defeat
     };
     void enter(Page page);
+    NativeMenuChange edit_name(const KeyboardState& keys, int direction, bool accept);
+    std::string name_, original_name_;
+    std::size_t column_ = 0;
+    struct Layout {
+        int top = 0, height = 0;
+        std::size_t first = 0, end = 0;
+    } layout_;
     Row display_row(std::size_t index) const;
     NativeMenuChange change_mode(int direction, NativeOptions& options);
     int sound_ = 0;
@@ -105,6 +121,8 @@ private:
     bool adjust_controller(int direction, NativeOptions& options);
     SessionActions actions_;
     std::string notice_;
+    MenuText strings_;
+    std::optional<unsigned> language_;
     Page page_ = Page::display;
     std::size_t selection_ = 0;
     static constexpr auto row_count = static_cast<std::size_t>(Row::count);

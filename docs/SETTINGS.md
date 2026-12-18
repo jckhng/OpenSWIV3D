@@ -1,6 +1,6 @@
 # Language, graphics and audio
 
-[OpenSWIV3D](../README.md) · alpha.10 prerelease
+[OpenSWIV3D](../README.md) · alpha.11 prerelease
 
 Press **Esc**, **Alt+N** or **Select/Back** at pilot selection and choose
 **Settings**. During play, press **Esc** or **Start** to open the pause menu.
@@ -11,14 +11,22 @@ On the native main menu choose **Settings > Game language**. Left/right
 cycles through the translations in the selected edition. The override
 applies to campaigns started or continued from this menu and to practice.
 It leaves pilot preferences alone. Loading a save keeps its recorded language.
-Native menus remain in English.
+Native menus update immediately. The Windows folder picker also has a
+language selector. The original DOS menus and mission text use the installed
+translations. Native menus reuse matching labels from the installed game
+and add translations for new options.
 
 **Pilot default** uses the pilot's own language for campaigns. To set it,
-open **Pilots / DOS menu**, select the pilot and choose **Setup > Language**.
+open **Original DOS menu**, select the pilot and choose **Setup > Language**.
 The original and Assault data sets tested here include English,
 French, German, Spanish, Italian, Polish, Czech and Portuguese. The game
 checks the installed text tables even when an imported configuration hides
 some languages. No configuration edits are required.
+
+To contribute a correction, edit `reimplementation/translations/menus.tsv`
+in UTF-8, keeping the English key and all eight tab-separated columns.
+Rebuild with CMake and run the native menu tests. The game font supports
+DOS code page 852 for Polish and Czech and 850 for the other languages.
 
 ## Graphics presets
 
@@ -67,7 +75,10 @@ Extended (1.5x) or Far (2x) terrain/object visibility. AI activation uses the
 original proximity rules.
 
 At higher resolutions, textured terrain uses every map row and a fixed
-triangle grid. Turning the camera preserves the shape of nearby ridges.
+triangle grid. Detailed terrain and model vertices share the fractional
+camera position so landing surfaces stay aligned while turning. Vehicle
+shadows check ridge depth across their width. Extended and Far include
+objects near the corners of a widescreen view.
 Original-resolution rendering follows the recovered DOS raster path.
 
 Resolution and distance can be combined with Smooth (60 fps). Higher resolutions
@@ -100,10 +111,13 @@ scales enhanced fire and sparks.
 
 High also adds rotor dust over land and spray over water during low helicopter
 flight. Destroyed scenery leaves scorch marks and fragments at the 16 most
-recent sites. Smaller follow-up blasts and smoke use the existing particle
-budget. These effects do no damage and add no collision geometry. Nearby
-destruction adds a short sound at the effects volume and a brief vibration on
-compatible SDL2 controllers. Select Low or Original to disable these additions.
+recent sites. Shading gives the marks a crater rim without changing terrain
+height or collisions. Large wrecks can burn for ten seconds. Secondary
+blasts, lingering smoke and directional sparks use the existing particle
+budget. Set lighting to High for a fading glow. Nearby destruction adds a
+short sound, a small camera kick and vibration on compatible SDL2 controllers.
+Camera motion scales the kick and rumble together. Set it to zero to disable
+both. These effects do no damage.
 
 Low draws up to 96 particles with a half-frame coverage budget. High draws up
 to 256 with a two-frame coverage budget. Both use distance

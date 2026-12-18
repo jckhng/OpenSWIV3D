@@ -23,12 +23,16 @@ struct VisualParticle {
 class CombatEffects {
 public:
     using Height = std::function<std::int32_t(std::int32_t, std::int32_t)>;
-    void emit(Behavior behavior, const std::array<std::int32_t, 3>& position, unsigned scale = 1);
+    void emit(Behavior behavior, const std::array<std::int32_t, 3>& position, unsigned scale = 1,
+              const std::array<int, 3>& incoming = {});
     void advance(const Height& height);
     void destroy(std::array<std::int32_t, 3> position, int scale);
     void destruction_checkpoint(StateArchive& archive);
     void append_destruction(std::vector<VisualParticle>& output) const;
     int impact(int x, int z) const;
+    float impulse(int x, int z, double fraction) const;
+    bool has_glows() const;
+    void append_glows(std::vector<struct CombatLight>& lights) const;
     int scorch(int tile_x, int tile_z) const {
         return scorch_.empty() ? 0 : scorch_[(tile_z & 511) * 512 + (tile_x & 511)];
     }

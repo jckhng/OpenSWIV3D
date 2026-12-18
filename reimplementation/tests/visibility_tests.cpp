@@ -27,11 +27,12 @@ std::vector<std::uint8_t> state_bytes(MissionState state) {
     return bytes;
 }
 void shadow_edges() {
-    const ShadowVertex a{0, 0, 0, 0}, b{12, 0, 12, 0}, c{12, 12, 12, 12}, d{0, 12, 0, 12};
+    const ShadowVertex a{0, 0, 0, 0, 100}, b{12, 0, 12, 0, 112}, c{12, 12, 12, 12, 112}, d{0, 12, 0, 12, 100};
     const RasterRect clip{2, 1, 8, 10};
     for (int diagonal : {0, 1}) {
         std::array<int, 144> coverage{};
-        const auto draw = [&](const RasterSpan& span) {
+        const auto draw = [&](const RasterSpan& span, double depth) {
+            require(depth == 100.5 + span.x, "Shadow occlusion used a face-wide depth");
             for (int i = 0; i < span.height; ++i) {
                 const int x = span.x, y = span.y + i;
                 require(x >= 2 && x < 10 && y >= 1 && y < 11, "Shadow exceeded clip bounds");

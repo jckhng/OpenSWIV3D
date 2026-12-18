@@ -291,7 +291,25 @@ public:
                                 : "#version 330 core\n#define highp\n";
         try {
             raster_program_ = program(prefix, raster_vertex, raster_fragment);
+            raster_.terrain_bias = gl_.GetUniformLocation(raster_program_, "terrainBias");
+            raster_.frame_size = gl_.GetUniformLocation(raster_program_, "frameSize");
+            raster_.data_width = gl_.GetUniformLocation(raster_program_, "dataWidth");
+            raster_.data_length = gl_.GetUniformLocation(raster_program_, "dataLength");
+            raster_.level_data = gl_.GetUniformLocation(raster_program_, "levelData");
+            raster_.extra_data = gl_.GetUniformLocation(raster_program_, "extraData");
+            raster_.background_data = gl_.GetUniformLocation(raster_program_, "backgroundData");
+            raster_.water_base = gl_.GetUniformLocation(raster_program_, "waterBase");
+            raster_.blend_base = gl_.GetUniformLocation(raster_program_, "blendBase");
+            raster_.mip_base = gl_.GetUniformLocation(raster_program_, "mipBase");
+            raster_.light_table = gl_.GetUniformLocation(raster_program_, "lightTable");
+            raster_.water_enabled = gl_.GetUniformLocation(raster_program_, "waterEnabled");
+            raster_.depth_enabled = gl_.GetUniformLocation(raster_program_, "depthEnabled");
+            raster_.water_x = gl_.GetUniformLocation(raster_program_, "waterX");
+            raster_.water_y = gl_.GetUniformLocation(raster_program_, "waterY");
             present_program_ = program(prefix, present_vertex, present_fragment);
+            present_.indices = gl_.GetUniformLocation(present_program_, "indices");
+            present_.palette = gl_.GetUniformLocation(present_program_, "palette");
+            present_.frame_size = gl_.GetUniformLocation(present_program_, "frameSize");
             gl_.GenVertexArrays(1, &vao_);
             gl_.GenBuffers(1, &buffer_);
             gl_.GenBuffers(1, &depth_buffer_);
@@ -318,6 +336,12 @@ public:
     ~Impl() { release(); }
 
     void render(const MissionFrame& frame) {
+        // Read the previous submission's error after the swap. A synchronous
+        // query after drawing can stall the CPU until the driver drains its queue.
+        const auto error = gl_.GetError();
+        if (error != GL_NO_ERROR) {
+            throw std::runtime_error("GPU raster error " + std::to_string(error));
+        }
         resize(frame.size, frame.raster && frame.raster->depth_mode() == detail::RasterDepthMode::camera);
         std::array<std::uint8_t, 256 * 4> palette{};
         for (unsigned index = 0; index < 256; ++index) {
@@ -357,22 +381,22 @@ public:
         gl_.Clear(GL_DEPTH_BUFFER_BIT);
         gl_.DepthFunc(GL_LEQUAL);
         gl_.UseProgram(raster_program_);
-        uniform(raster_program_, "terrainBias", detail::terrain_depth_bias);
-        uniform(raster_program_, "frameSize", size_.width, size_.height);
-        uniform(raster_program_, "dataWidth", level_width_, extra_width_);
-        uniform(raster_program_, "dataLength", static_cast<int>(assets_->level.size()),
-                static_cast<int>(assets_->extra.size()));
-        uniform(raster_program_, "levelData", 0);
-        uniform(raster_program_, "extraData", 1);
-        uniform(raster_program_, "backgroundData", 2);
-        uniform(raster_program_, "waterBase", assets_->water);
-        uniform(raster_program_, "blendBase", assets_->terrain_blends);
-        uniform(raster_program_, "mipBase", assets_->terrain_mips);
-        uniform(raster_program_, "lightTable", assets_->lighting);
-        uniform(raster_program_, "waterEnabled", scene.water ? 1 : 0);
-        uniform(raster_program_, "depthEnabled", depth_enabled_ ? 1 : 0);
-        gl_.Uniform1iv(gl_.GetUniformLocation(raster_program_, "waterX"), 64, scene.water_x.data());
-        gl_.Uniform1iv(gl_.GetUniformLocation(raster_program_, "waterY"), 64, scene.water_y.data());
+        gl_.Uniform1i(raster_.terrain_bias, detail::terrain_depth_bias);
+        gl_.Uniform2i(raster_.frame_size, size_.width, size_.height);
+        gl_.Uniform2i(raster_.data_width, level_width_, extra_width_);
+        gl_.Uniform2i(raster_.data_length, static_cast<int>(assets_->level.size()),
+                      static_cast<int>(assets_->extra.size()));
+        gl_.Uniform1i(raster_.level_data, 0);
+        gl_.Uniform1i(raster_.extra_data, 1);
+        gl_.Uniform1i(raster_.background_data, 2);
+        gl_.Uniform1i(raster_.water_base, assets_->water);
+        gl_.Uniform1i(raster_.blend_base, assets_->terrain_blends);
+        gl_.Uniform1i(raster_.mip_base, assets_->terrain_mips);
+        gl_.Uniform1i(raster_.light_table, assets_->lighting);
+        gl_.Uniform1i(raster_.water_enabled, scene.water ? 1 : 0);
+        gl_.Uniform1i(raster_.depth_enabled, depth_enabled_ ? 1 : 0);
+        gl_.Uniform1iv(raster_.water_x, 64, scene.water_x.data());
+        gl_.Uniform1iv(raster_.water_y, 64, scene.water_y.data());
         bind_texture(0, textures_[level_texture]);
         bind_texture(1, textures_[extra_texture]);
         bind_texture(2, textures_[background_texture]);
@@ -438,10 +462,6 @@ public:
         if (testing) {
             gl_.Disable(GL_DEPTH_TEST);
         }
-        const auto error = gl_.GetError();
-        if (error != GL_NO_ERROR) {
-            throw std::runtime_error("GPU raster error " + std::to_string(error));
-        }
     }
 
     void present(int width, int height, DisplayScaling scaling) {
@@ -454,9 +474,9 @@ public:
         gl_.UseProgram(present_program_);
         bind_texture(0, textures_[index_texture]);
         bind_texture(1, textures_[palette_texture]);
-        uniform(present_program_, "indices", 0);
-        uniform(present_program_, "palette", 1);
-        uniform(present_program_, "frameSize", size_.width, size_.height);
+        gl_.Uniform1i(present_.indices, 0);
+        gl_.Uniform1i(present_.palette, 1);
+        gl_.Uniform2i(present_.frame_size, size_.width, size_.height);
         gl_.BindVertexArray(vao_);
         gl_.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
@@ -657,12 +677,28 @@ private:
         }
     }
 
-    void uniform(GLuint program, const char* name, int value) {
-        gl_.Uniform1i(gl_.GetUniformLocation(program, name), value);
-    }
-    void uniform(GLuint program, const char* name, int a, int b) {
-        gl_.Uniform2i(gl_.GetUniformLocation(program, name), a, b);
-    }
+    struct RasterUniforms {
+        GLint terrain_bias;
+        GLint frame_size;
+        GLint data_width;
+        GLint data_length;
+        GLint level_data;
+        GLint extra_data;
+        GLint background_data;
+        GLint water_base;
+        GLint blend_base;
+        GLint mip_base;
+        GLint light_table;
+        GLint water_enabled;
+        GLint depth_enabled;
+        GLint water_x;
+        GLint water_y;
+    } raster_{};
+    struct PresentUniforms {
+        GLint indices;
+        GLint palette;
+        GLint frame_size;
+    } present_{};
 
     Gl gl_;
     GLuint raster_program_ = 0, present_program_ = 0, vao_ = 0, buffer_ = 0;

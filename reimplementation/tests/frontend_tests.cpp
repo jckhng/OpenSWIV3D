@@ -565,6 +565,18 @@ void test_unlocked_key_remapping() {
     require(found,"Unlocked remapping lost its controller record");
 }
 
+void test_native_pilots() {
+    swiv3d::Frontend frontend(globals(), {});
+    const auto slot = frontend.add_pilot("Ace");
+    const auto second = frontend.add_pilot("Two");
+    frontend.rename_pilot(slot, "One");
+    frontend.delete_pilot(second);
+    swiv3d::Frontend reopened(globals(), frontend.configuration_file());
+    const auto pilots = reopened.campaign_pilots();
+    require(pilots.size() == 1 && pilots[0].slot == slot && pilots[0].name == "One", "Pilot edit did not persist");
+    reopened.launch_campaign(slot, {});
+}
+
 void test_imported_languages() {
     std::vector<std::uint8_t> preferences(256);
     put(preferences, 0, 10);
@@ -965,6 +977,7 @@ int main(int argc, char** argv) {
         test_raw_editor_keys();
         test_cancel_confirmation_age();
         test_menu_action_feedback();
+        test_native_pilots();
         test_imported_languages();
         test_settings_entry();
         test_pilot_record_deletion();

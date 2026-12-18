@@ -5,6 +5,7 @@
 #include "flight.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -23,6 +24,14 @@ public:
     }
 
     bool take_frame() { return std::exchange(ready_, false); }
+
+    // Use the existing presentation phase so late frames never push back the
+    // next deadline. Leave time for timer granularity and the display handoff.
+    std::chrono::nanoseconds swap_delay() const {
+        constexpr auto lead = std::chrono::milliseconds(2);
+        const std::chrono::nanoseconds remaining((nanoseconds_per_second - fraction_) / smooth_frame_rate);
+        return std::max(std::chrono::nanoseconds::zero(), remaining - lead);
+    }
 
     // Absorb short wake-up jitter without rounding slow frames back to a 60 Hz boundary.
     double sample(double update_fraction) const {

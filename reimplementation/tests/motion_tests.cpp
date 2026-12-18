@@ -21,6 +21,18 @@ void require(bool condition, const char* message) {
 void test_clock() {
     swiv3d::detail::PresentationClock clock;
     require(clock.take_frame() && !clock.take_frame(), "Initial presentation was lost or repeated");
+    swiv3d::detail::PresentationClock paced;
+    paced.take_frame();
+    paced.elapse(17000000);
+    require(paced.take_frame() && paced.swap_delay().count() == 14333333,
+            "A late wake shifted the swap deadline");
+    paced.elapse(32000000);
+    require(paced.take_frame() && paced.swap_delay().count() == 0,
+            "An overdue frame waited for another refresh");
+    paced.elapse(51000000);
+    require(paced.take_frame() && !paced.take_frame() && paced.swap_delay().count() == 14666666,
+            "A host stall queued more than one swap");
+
     unsigned frames = 0;
     for (unsigned millisecond = 0; millisecond < 10000; ++millisecond) {
         clock.elapse(1000000);

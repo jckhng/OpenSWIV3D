@@ -1,0 +1,5 @@
+#pragma once
+
+namespace swiv3d::host {
+constexpr const wchar_t* menu_catalog[]{LR"swiv(@MENU_STRINGS@)swiv"};
+}

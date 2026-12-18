@@ -85,6 +85,13 @@ std::size_t cell(const EntityState& entity) {
 
 class Mission::Impl {
 public:
+    static unsigned count_structures(const MissionState& state) {
+        return static_cast<unsigned>(std::count_if(state.entities.begin(), state.entities.end(), [](const auto& actor) {
+            const auto& w = actor.words;
+            return w[26] == static_cast<int>(Behavior::pose) && (w[1] & 0x41) == 1 && w[2] > 0;
+        }));
+    }
+
     void lighting_checkpoint(detail::StateArchive& archive) {
         lighting_.checkpoint(archive);
     }
@@ -160,6 +167,17 @@ public:
         if (format >= ArcadeFormat::orbit) { archive(state_.orbit); }
         if (format >= ArcadeFormat::steering) { archive(state_.steering); }
         if (format >= ArcadeFormat::helicopter) { archive(state_.camera_flight); }
+        auto& stats = state_.statistics;
+        if (archive.loading()) {
+            stats = {};
+            stats.structures = count_structures(initial_state_);
+            initial_state_.statistics = stats;
+        }
+        if (format >= ArcadeFormat::statistics) {
+            archive(stats.destroyed, stats.enemies, stats.last_hit, stats.chain, stats.longest);
+            detail::StateArchive::require(stats.last_hit <= state_.tick && stats.chain <= stats.longest &&
+                stats.longest <= std::uint64_t{stats.destroyed} + stats.enemies, "Invalid mission statistics");
+        }
     }
     Impl(const Archive& level, const FrontendState& request, const std::vector<std::uint8_t>& configuration, const Archive* globals, RuleSet rules)
         : request_(request) {
@@ -186,6 +204,7 @@ public:
         load_level(level);
         state_.grid.fill(no_entity);
         setup(configuration);
+        state_.statistics.structures = count_structures(state_);
         initial_state_ = state_;
         initial_bytes_ = bytes_;
     }
@@ -1278,7 +1297,7 @@ private:
                         behavior == Behavior::ground_explosion
                             ? static_cast<unsigned>(std::clamp(actor.words[19] - 899, 1, 3))
                             : 1;
-                    effects_.emit(behavior, position, scale);
+                    effects_.emit(behavior, position, scale, {actor.words[10], actor.words[11], actor.words[12]});
                     lighting_.emit(behavior, position, scale);
                 },
                 [this](const EntityState& actor) {

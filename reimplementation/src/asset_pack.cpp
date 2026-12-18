@@ -227,13 +227,15 @@ PackMesh tree(unsigned model, bool detailed) {
     };
     // Keep the textured crown identical at both detail levels.
     for (int plane = 0; plane < 3; ++plane) {
-        const double angle = (plane * 60 + 11) * pi / 180;
-        const int radius = model == 565 ? 30 : 44;
+        const int variant = static_cast<int>(model - 560);
+        const double angle = (plane * 60 + 11 + variant * 17) * pi / 180;
+        const int radius = model == 565 ? 30 : 40 + (variant * 3 + plane * 4) % 9;
         const int x = static_cast<int>(std::round(std::cos(angle) * radius)),
                   z = static_cast<int>(std::round(std::sin(angle) * radius));
         const int bottom = base + height / 5;
-        quad({Vertex{-x, bottom, -z, 0, 63}, Vertex{x, bottom, z, 63, 63}, Vertex{x, top, z, 63, 0},
-              Vertex{-x, top, -z, 0, 0}},
+        const int u = (plane + variant) % 2 ? 63 : 0;
+        quad({Vertex{-x, bottom, -z, u, 63}, Vertex{x, bottom, z, 63 - u, 63}, Vertex{x, top, z, 63 - u, 0},
+              Vertex{-x, top, -z, u, 0}},
              material);
     }
     const int sides = detailed ? 6 : 4;

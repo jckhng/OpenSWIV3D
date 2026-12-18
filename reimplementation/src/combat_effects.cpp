@@ -39,7 +39,8 @@ void CombatEffects::particle(ParticleKind kind, const std::array<std::int32_t, 3
     ++emitted_;
     particles_.push_back(p);
 }
-void CombatEffects::emit(Behavior behavior, const std::array<std::int32_t, 3>& position, unsigned scale) {
+void CombatEffects::emit(Behavior behavior, const std::array<std::int32_t, 3>& position, unsigned scale,
+                         const std::array<int, 3>& incoming) {
     scale = std::clamp(scale, 1u, 3u);
     if (behavior == Behavior::smoke) {
         particle(ParticleKind::smoke, position, scale);
@@ -47,7 +48,14 @@ void CombatEffects::emit(Behavior behavior, const std::array<std::int32_t, 3>& p
     }
     if (behavior == Behavior::bang) {
         for (unsigned i = 0; i < 5; ++i) {
+            const auto before = particles_.size();
             particle(ParticleKind::spark, position, 1);
+            if (particles_.size() == before) { break; }
+            auto& spark = particles_.back();
+            for (auto axis : {0, 2}) {
+                spark.velocity[axis] += std::clamp(incoming[axis] / 4, -1400, 1400);
+            }
+            spark.velocity[1] += std::abs(std::clamp(incoming[1] / 6, -600, 600));
         }
         for (unsigned i = 0; i < 2; ++i) {
             particle(ParticleKind::dust, position, 1);

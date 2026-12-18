@@ -5,7 +5,7 @@ leave the original game directory in a separate location. Use a fresh Windows
 user profile for the test. Start without installing development tools or a
 Visual C++ redistributable. Compare the ZIP hash with its entry in SHA256SUMS.txt.
 
-    Get-FileHash -Algorithm SHA256 .\OpenSWIV3D-0.1.0-alpha.10-windows-sdl-x64.zip
+    Get-FileHash -Algorithm SHA256 .\OpenSWIV3D-0.1.0-alpha.11-windows-sdl-x64.zip
 
 First run the extracted player with the game folder and --inspect.
 Test the 17-mission DOS campaign first. Record the 25-mission
@@ -148,6 +148,27 @@ the data and loader. Continue with the interactive checks below.
     check the launch direction and controls. In the last mission, stay near
     the boss through a volley, drone launch and return. Destroy the core,
     then all three parts. Check the score, results and ending.
+
+30. Repeat the menu checks with keyboard and controller. Use the setup
+    language list and **Settings > Game language** to switch through all
+    eight translations. Check the home, pause, retry and records screens
+    at normal and enlarged text sizes. Verify that pilot names stay intact.
+31. Work on copies of alpha.10 profiles and slots, including Arcade. Check
+    Continue, resume, save to a different slot and reload. Confirm the old
+    file's hash is unchanged. Play an alpha.10 replay through its final tick.
+32. In both campaigns, enter Classic, Modern and Arcade. Check mission
+    entry, movement, firing and returning home. On the ski, aim sideways
+    and watch for missing terrain near the middle of the screen.
+33. Check enhanced wrecks, impact direction and lingering smoke. Reduce
+    flashes and camera motion to zero and repeat. Confirm reduced lighting,
+    no camera kick and no impact rumble.
+34. Clear a mission. Check its medal and score in **Mission records**.
+    Repeat it and confirm independent bests and unchanged pilot progress.
+    Check that practice, defeat and cheats do not add a record.
+35. Set OPENSWIV3D_FRAME_STATS=1 before launching the SDL player. Measure
+    at least one minute of Smooth gameplay at 1280x720 with Enhanced Plus.
+    Record the renderer, refresh rate, average FPS and 95th percentile frame
+    interval. Report loading and briefing transitions separately.
 
 Record the package SHA-256, Windows version, data edition and result for each
 step. Include controller and audio hardware if you used them.

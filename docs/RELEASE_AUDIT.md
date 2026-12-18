@@ -1,6 +1,23 @@
 # Source and release audit
 
-Reviewed on 15 November 2026 for OpenSWIV3D 0.1.0-alpha.6.
+## Alpha.11 prerelease checks
+
+The Windows SDL2 and Win32 suites passed 22 and 21 tests respectively.
+The hidden OpenGL tests matched the software colour and depth reference
+in all 17 original and 25 Assault missions. Short practice runs covered
+all three gameplay modes. Compatibility checks covered 30 alpha.10 saves
+and six replays. Four damaged replay samples were rejected.
+
+At 1280×720 with Enhanced Plus, the Windows SDL2 presentation test averaged
+58.5 FPS across four scenes on a 75 Hz desktop with an RTX 4080. One of
+3,720 measured intervals exceeded 33.3 ms. We observed a hitch around
+30 seconds after startup. The hidden window measures swap returns only.
+Visible display pacing, a clean Windows installation, physical controllers,
+handheld hardware and uninterrupted campaign play remain open checks.
+
+The release excludes original game files, personal profiles, private
+configuration, captures and the handheld test kit. The Windows archives
+include the decoder source and notices. The SDL2 build includes its license.
 
 ## Alpha.10 prerelease checks
 

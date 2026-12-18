@@ -1,6 +1,6 @@
 # Keyboard and controller setup
 
-[OpenSWIV3D](../README.md) · alpha.10 prerelease
+[OpenSWIV3D](../README.md) · alpha.11 prerelease
 
 ## Keyboard
 

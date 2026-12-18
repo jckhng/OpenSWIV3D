@@ -1,4 +1,5 @@
 #include "combat_lighting.hpp"
+#include "combat_effects.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -124,7 +125,7 @@ void CombatLighting::checkpoint(StateArchive& archive) {
     }
 }
 LightField::LightField(const CombatLighting* lighting, LightingQuality quality, double interpolation,
-                       int flashes, const std::array<int, 3>& focus) {
+                       int flashes, const std::array<int, 3>& focus, const CombatEffects* wrecks) {
     if ((quality != LightingQuality::off && quality != LightingQuality::low &&
          quality != LightingQuality::high) ||
         !std::isfinite(interpolation) || flashes < 0 || flashes > full_presentation_intensity) {
@@ -147,6 +148,14 @@ LightField::LightField(const CombatLighting* lighting, LightingQuality quality, 
         const auto at = position(light);
         lights_.push_back({at, std::max(1, std::min(light.radius, maximum_radius) * 2 / 3), strength,
                            distance_squared(at, focus)});
+    }
+    if (wrecks && quality == LightingQuality::high) {
+        std::vector<CombatLight> glows;
+        wrecks->append_glows(glows);
+        for (const auto& light : glows) {
+            const auto at = position(light);
+            lights_.push_back({at, light.radius, light.strength, distance_squared(at, focus)});
+        }
     }
     std::stable_sort(lights_.begin(), lights_.end(),
                      [](const auto& a, const auto& b) { return a.distance < b.distance; });

@@ -119,7 +119,7 @@ struct GroundEffects {
 
 enum class RuleSet { original, arcade };
 
-enum class ArcadeFormat { streak, turret, orbit, steering, helicopter };
+enum class ArcadeFormat { streak, turret, orbit, steering, helicopter, statistics };
 
 struct BuggySteering {
     int heading = -1;
@@ -158,7 +158,21 @@ struct ArcadeState {
     TurretState turret;
 };
 
+struct MissionStatistics {
+    std::uint32_t structures = 0, destroyed = 0, enemies = 0;
+    std::uint32_t last_hit = 0, chain = 0, longest = 0;
+
+    void credit(bool scenery, std::uint32_t tick) {
+        if (scenery) { ++destroyed; }
+        else { ++enemies; }
+        chain = tick - last_hit < ArcadeState::window ? chain + 1 : 1;
+        last_hit = tick;
+        longest = std::max(longest, chain);
+    }
+};
+
 struct MissionState {
+    MissionStatistics statistics;
     RuleSet rules = RuleSet::original;
     ArcadeState arcade;
     CameraOrbit orbit;
@@ -272,7 +286,7 @@ public:
             RuleSet rules = RuleSet::original);
     ~Mission();
     MissionState state() const;
-    void checkpoint(detail::StateArchive& archive, const Archive& globals, ArcadeFormat format = ArcadeFormat::helicopter);
+    void checkpoint(detail::StateArchive& archive, const Archive& globals, ArcadeFormat format = ArcadeFormat::statistics);
     void effects_checkpoint(detail::StateArchive& archive);
     void destruction_checkpoint(detail::StateArchive& archive);
     int destruction_impact() const;

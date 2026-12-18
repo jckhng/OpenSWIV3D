@@ -41,7 +41,7 @@ class LightField {
 public:
     LightField() = default;
     LightField(const CombatLighting* lighting, LightingQuality quality, double interpolation, int flashes,
-               const std::array<int, 3>& focus);
+               const std::array<int, 3>& focus, const class CombatEffects* wrecks = nullptr);
     int sample(int x, int y, int z) const;
     std::size_t size() const {
         return lights_.size();

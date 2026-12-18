@@ -1,5 +1,6 @@
 #include "effects_fixture.hpp"
 #include "../src/impact_audio.hpp"
+#include "../src/combat_lighting.hpp"
 #include "../src/suspend.hpp"
 #include "../src/input_script.hpp"
 #include "../src/state_types.hpp"
@@ -45,6 +46,20 @@ void destruction() {
     CombatEffects effects;
     const auto floor = [](int, int) { return 7 * 256; };
     effects.destroy({0, floor(0, 0), 0}, 3);
+    CombatEffects left, right;
+    left.emit(Behavior::bang, {}, 1, {-2000, 0, 0});
+    right.emit(Behavior::bang, {}, 1, {2000, 0, 0});
+    require(!left.particles().empty() && left.particles().front().velocity[0] < right.particles().front().velocity[0],
+            "Impact direction did not affect sparks");
+    require(effects.impulse(0, 0, 1) > 0 && effects.impulse(2048 * 256, 0, 1) == 0,
+            "Blast camera response lost distance attenuation");
+    std::vector<CombatLight> lights;
+    effects.append_glows(lights);
+    require(effects.has_glows() && !lights.empty(), "New wreck has no light");
+    CombatLighting quiet;
+    require(LightField(&quiet, LightingQuality::high, 1, 100, {}, &effects).size() > 0 &&
+                LightField(&quiet, LightingQuality::high, 1, 0, {}, &effects).size() == 0,
+            "Afterglow needs a live explosion or ignores reduced flashes");
     require(effects.scorch(0, 0) > effects.scorch(511, 0) && effects.scorch(511, 0) > 0 &&
                 effects.scorch(4, 0) == 0, "Scorch does not follow wrapped terrain");
     require(effects.impact(0, 0) > 0 && effects.impact(2048 * 256, 0) == 0,
@@ -66,6 +81,11 @@ void destruction() {
     for (int i = 0; i < 500; ++i) {
         visible.clear();
         effects.append_destruction(visible);
+        if (i == 120 || i == 350) {
+            require(std::any_of(visible.begin(), visible.end(), [](const auto& p) {
+                return p.kind == ParticleKind::fire;
+            }), "Large wreck stopped burning early");
+        }
         std::vector<VisualParticle> copy;
         restored.append_destruction(copy);
         require(copy.size() == visible.size(), "Restored destruction count differs");
@@ -76,6 +96,9 @@ void destruction() {
         effects.advance(floor);
         restored.advance(floor);
     }
+    lights.clear();
+    effects.append_glows(lights);
+    require(!effects.has_glows() && lights.empty() && effects.impulse(0, 0, 1) == 0, "Expired wreck kept glowing or shaking");
     require(!visible.empty() && effects.impact(0, 0) == 0, "Missing wreckage or repeated feedback");
     for (const auto& p : visible) {
         require(p.kind == ParticleKind::debris && p.position == p.previous && p.spin == 0 &&

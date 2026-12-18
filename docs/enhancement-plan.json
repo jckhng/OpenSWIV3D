@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "branch": "alpha10",
+  "branch": "alpha11",
   "target": "H700/muOS with SDL2 and OpenGL ES 3.0",
   "presentation_target_fps": 60,
   "simulation_hz": 40,
@@ -209,6 +209,62 @@
       "status": "implemented, physical device measurements pending",
       "deliverables": ["Background disc scan", "Shared verification for preview and load", "Reuse audio output across campaigns"],
       "acceptance": ["Recheck changed media", "Load a manual slot", "Switch editions and continue in one window"]
+    },
+    {
+      "phase": 30,
+      "name": "Windows game setup",
+      "status": "playtest",
+      "deliverables": ["First-run folder picker", "Optional CD music", "Persistent campaign switching"],
+      "acceptance": ["Read single-install settings", "Reject duplicate editions", "Preserve paths on cancel"]
+    },
+    {
+      "phase": 31,
+      "name": "Native pilot and menu controls",
+      "status": "playtest",
+      "deliverables": ["Manage pilots", "On-screen keyboard", "Mouse navigation and direct load slots"],
+      "acceptance": ["Reopen edited pilots", "Cancel deletion by default", "Keep original menus accessible"]
+    },
+    {
+      "phase": 32,
+      "name": "Arcade defeat and retry",
+      "status": "playtest",
+      "deliverables": ["Retry checkpoint", "Restart mission", "Return home or view results"],
+      "acceptance": ["Repeat a quick retry", "Preserve previous saves on early death", "Leave Classic, Modern and practice unchanged"]
+    },
+    {
+      "phase": 33,
+      "name": "Native menu localization",
+      "status": "playtest",
+      "deliverables": ["Eight languages", "Installed game labels", "Localized Windows setup"],
+      "acceptance": ["Switch languages live", "Check accented glyphs", "Keep pilot and save language preferences"]
+    },
+    {
+      "phase": 34,
+      "name": "Destruction feedback",
+      "status": "playtest",
+      "deliverables": ["Burning wrecks and delayed blasts", "Directional sparks, debris and crater shading", "Light, camera and controller feedback"],
+      "acceptance": ["Respect accessibility settings", "Keep particle budgets", "Preserve simulation and controlled audio"]
+    },
+    {
+      "phase": 35,
+      "name": "Rendering refinement",
+      "status": "playtest",
+      "deliverables": ["Subpixel terrain and model projection", "Wide view culling, shadow depth and tree silhouettes", "Briefing transition pacing"],
+      "acceptance": ["Check camera turns and landing surfaces", "Preserve original rendering", "Measure frame costs"]
+    },
+    {
+      "phase": 36,
+      "name": "Mission records and replay",
+      "status": "playtest",
+      "deliverables": ["Destruction, enemies, secrets and chains", "Best score, time and medals", "Replay completed missions"],
+      "acceptance": ["Preserve campaign progress", "Separate rules and editions", "Keep independent bests across clears"]
+    },
+    {
+      "phase": 37,
+      "name": "Release quality",
+      "status": "automated checks run, frame pacing, hardware and clean Windows checks pending",
+      "deliverables": ["Keyboard and controller traversal", "Alpha.10 save compatibility", "Sustained performance measurements"],
+      "acceptance": ["Both campaigns in all three modes", "Physical controller and handheld tests when available", "Clean Windows installation"]
     }
   ],
   "phase_gate": ["Usable integrated build", "Focused automated tests", "Fixed original captures where applicable", "Controlled audio and gameplay-state checks", "Source and package privacy review", "Recorded performance and remaining qualifications"]

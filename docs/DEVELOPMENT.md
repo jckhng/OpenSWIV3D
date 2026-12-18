@@ -115,8 +115,8 @@ The archives include license notices and corresponding decoder source.
 Review staged files and Git history for imported resources, personal paths
 and local configuration before pushing the repository.
 
-For alpha.10, tag the reviewed commit `v0.1.0-alpha.10` and prepare the
-GitHub prerelease `OpenSWIV3D 0.1.0-alpha.10`. Include the source, Windows
+For alpha.11, tag the reviewed commit `v0.1.0-alpha.11` and prepare the
+GitHub prerelease `OpenSWIV3D 0.1.0-alpha.11`. Include the source, Windows
 SDL2 and Windows Win32 ZIPs, SHA256SUMS.txt and release-index.json. Check their
 hashes against the prepared release before publication. GitHub-generated
 source archives come from the committed tree. Keep the H700 diagnostic

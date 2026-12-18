@@ -32,10 +32,16 @@ class ArcadeCheckpoint {
 public:
     void observe(MissionSession& session, const std::filesystem::path& path,
                  const std::filesystem::path& settings);
+    bool defeated() const { return defeated_; }
+    bool has_retry() const { return !retry_.empty(); }
+    MissionSession retry(const MissionSession& current) const;
+    MissionFrame restart(MissionSession& session, RenderTiming timing);
+    void resumed(const MissionSession& session);
 private:
     const Mission* owner_ = nullptr;
     unsigned frames_ = 0, last_tick_ = 0;
-    std::vector<std::uint8_t> snapshot_;
+    bool defeated_ = false;
+    std::vector<std::uint8_t> entry_, snapshot_, retry_;
 };
 MissionSession resume_session(const MissionSession& current, const std::filesystem::path& path);
 // Replay snapshots defer file hashing until an explicit export.

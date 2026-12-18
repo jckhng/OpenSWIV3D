@@ -1,3 +1,17 @@
+# OpenSWIV3D 0.1.0-alpha.11
+
+- Open OpenSWIV3D.exe to configure either or both campaigns and optional CD
+  music. Return to Game folders to change the installation.
+- Choose from eight languages for native menus. Rename and delete pilots
+  from Manage pilots.
+- Retry a recent checkpoint in Arcade after defeat. Mission records track
+  best scores, times and medals and let you replay completed missions
+  without moving your campaign checkpoint.
+- Improve impact effects, burning wreckage, shadows and terrain stability
+  in enhanced graphics. Fix a gap in the widescreen ski view.
+- Improve Smooth frame pacing on Windows OpenGL. Occasional stalls remain.
+  Back up pilots, settings and saves before upgrading from alpha.10.
+
 # OpenSWIV3D 0.1.0-alpha.10
 
 - Support the tested 25-mission SWIV 3D Assault campaign. Correct the

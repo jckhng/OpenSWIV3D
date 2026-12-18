@@ -16,7 +16,7 @@ constexpr std::size_t record_count = 300;
 constexpr std::size_t record_payload = 12;
 constexpr std::size_t payload_bytes = 112;
 constexpr std::size_t pilot_count = 10;
-constexpr std::size_t name_limit = 15;
+constexpr auto name_limit = pilot_name_limit;
 constexpr std::uint32_t missing = UINT32_MAX;
 constexpr std::uint32_t preferences_kind = 10;
 constexpr std::uint32_t pilot_kind = 20;
@@ -652,16 +652,54 @@ public:
     std::vector<std::uint8_t> configuration() const { return profiles_.snapshot(); }
     std::vector<std::uint8_t> configuration_file() const { return profiles_.file(); }
 
-    std::vector<CampaignPilot> campaign_pilots() {
+    std::vector<CampaignPilot> pilot_roster() {
         std::vector<CampaignPilot> pilots;
         for (unsigned slot = 0; slot < pilot_count; ++slot) {
             auto& record = profiles_.pilot(slot);
             const auto level = record.get(pilot_level_offset);
-            if (!record.name().empty() && level != completed_campaign) {
-                pilots.push_back({slot, record.name(), level});
+            if (!record.name().empty()) {
+                pilots.push_back({slot, record.name(), level, level == completed_campaign});
             }
         }
         return pilots;
+    }
+
+    void check_pilot(unsigned slot) {
+        if (state_.phase != FrontendPhase::pilot_selection || slot >= pilot_count || profiles_.pilot(slot).name().empty()) {
+            throw std::runtime_error("Select a pilot first");
+        }
+    }
+
+    void check_name(const std::string& name, unsigned except = pilot_count) {
+        if (name.size() > name_limit || name.find_first_not_of(' ') == std::string::npos ||
+            name.find_first_of("\0\r\n", 0, 3) != std::string::npos) {
+            throw std::runtime_error("Invalid pilot name");
+        }
+        for (const auto& pilot : pilot_roster()) {
+            if (pilot.slot != except && pilot.name == name) { throw std::runtime_error("Pilot name in use"); }
+        }
+    }
+
+    unsigned add_pilot(const std::string& name) {
+        check_name(name);
+        create_campaign_pilot();
+        const auto slot = state_.player;
+        profiles_.pilot(slot).set_name(name);
+        pilot_menu();
+        return slot;
+    }
+
+    void rename_pilot(unsigned slot, const std::string& name) {
+        check_pilot(slot);
+        check_name(name, slot);
+        profiles_.pilot(slot).set_name(name);
+        pilot_menu();
+    }
+
+    void delete_pilot(unsigned slot) {
+        check_pilot(slot);
+        profiles_.erase_pilot(slot);
+        pilot_menu();
     }
 
     void create_campaign_pilot() {
@@ -1627,7 +1665,15 @@ void Frontend::checkpoint(detail::StateArchive& archive) {
 }
 void Frontend::press(std::uint32_t scan, KeyShift shift) { impl_->press(scan, shift); }
 void Frontend::presented() { impl_->presented(); }
-std::vector<CampaignPilot> Frontend::campaign_pilots() { return impl_->campaign_pilots(); }
+std::vector<CampaignPilot> Frontend::campaign_pilots() {
+    auto pilots = pilot_roster();
+    pilots.erase(std::remove_if(pilots.begin(), pilots.end(), [](const auto& pilot) { return pilot.completed; }), pilots.end());
+    return pilots;
+}
+std::vector<CampaignPilot> Frontend::pilot_roster() { return impl_->pilot_roster(); }
+unsigned Frontend::add_pilot(const std::string& name) { return impl_->add_pilot(name); }
+void Frontend::rename_pilot(unsigned slot, const std::string& name) { impl_->rename_pilot(slot, name); }
+void Frontend::delete_pilot(unsigned slot) { impl_->delete_pilot(slot); }
 void Frontend::create_campaign_pilot() { impl_->create_campaign_pilot(); }
 std::vector<GameLanguage> Frontend::languages() const { return impl_->languages(); }
 void Frontend::launch_campaign(unsigned slot, std::optional<unsigned> language) { impl_->launch_campaign(slot, language); }

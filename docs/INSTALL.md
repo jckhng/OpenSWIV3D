@@ -1,14 +1,15 @@
 # Installation and game files
 
-[OpenSWIV3D](../README.md) · alpha.10 prerelease
+[OpenSWIV3D](../README.md) · alpha.11 prerelease
 
 ## Play on Windows
 
 1. Extract the entire ZIP to a writable folder.
 2. Locate the folder containing `GLOBAL.BD` and `DEMO.SLV`, or the disc
    folder containing `GAMEDATA` and `ANIMS`. See the [file checklist](#original-game-files).
-3. Drag that directory onto `Play.cmd`, or run the command below in PowerShell
-   from the extracted folder.
+3. Open **OpenSWIV3D.exe** or **Play.cmd**. Choose the game folder and,
+   optionally, a CD cue sheet. Choose **Check and play** to validate and save.
+   You can also drag a single folder onto **Play.cmd** or run it in PowerShell.
 
 ```powershell
 .\Play.cmd 'D:\Games\SWIV'
@@ -29,13 +30,18 @@ Keep the referenced BIN file beside the CUE.
 ```
 
 Once the launcher has opened your installation, double-click Play.cmd to
-reuse it. To change locations, pass the folder again. Supplying only a folder
-clears the remembered CD path. These paths are private, saved beside the
+reuse it. Choose **Game folders** on the main menu to change paths. If a
+saved installation prevents startup, run `.\OpenSWIV3D.exe --setup`.
+Passing a single folder to Play.cmd replaces the list and clears CD music. These paths are private, saved beside the
 original campaign's profile in `installation.txt`. Delete it to forget the paths.
 
 ## Use both campaigns
 
-To configure both editions for a session, run the player directly.
+In **Game folders**, add the other edition in the second section. Each
+edition can use its own cue sheet. Use **Campaign** on the main menu to
+switch. Clear both fields in the second section to forget it.
+
+For a temporary two-edition session, run the player directly.
 
 ```powershell
 .\swiv3d_player.exe 'D:\Games\SWIV' --frontend --native-menu --alternate-game 'D:\Games\SWIV 3D Assault'

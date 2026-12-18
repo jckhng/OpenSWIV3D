@@ -127,26 +127,49 @@ void validate_native_options(const NativeOptions& options) {
     }
 }
 
-Installation load_installation(const std::filesystem::path& path) {
+void MenuPointer::point(int client_x, int client_y, int width, int height, DisplayScaling scaling) {
+    if (click) { return; }
+    const auto view = display_viewport({}, width, height, scaling);
+    const int dx = client_x - view.x, dy = client_y - view.y;
+    if (dx < 0 || dy < 0 || dx >= view.width || dy >= view.height) {
+        x = y = -1;
+        return;
+    }
+    x = dx * image_width / view.width;
+    y = dy * image_height / view.height;
+}
+
+Installation load_installation(const std::filesystem::path& path, Installation* alternate) {
     constexpr auto maximum_bytes = 256 * 1024;
     if (!std::filesystem::is_regular_file(path) || std::filesystem::file_size(path) > maximum_bytes) {
         throw std::runtime_error("Supply the original game folder to the launcher");
     }
     std::ifstream input(path, std::ios::binary);
-    std::string game, cue;
-    if (!std::getline(input, game) || !std::getline(input, cue) || input.peek() != EOF ||
-        game.find_first_of("\r\0", 0, 2) != std::string::npos || cue.find_first_of("\r\0", 0, 2) != std::string::npos) {
-        throw std::runtime_error("Invalid installation paths. Supply the game folder again");
+    const auto read = [&]() {
+        std::string game, cue;
+        if (!std::getline(input, game) || !std::getline(input, cue) ||
+            game.find_first_of("\r\0", 0, 2) != std::string::npos || cue.find_first_of("\r\0", 0, 2) != std::string::npos) {
+            throw std::runtime_error("Invalid installation paths. Supply the game folder again");
+        }
+        Installation result{std::filesystem::u8path(game), std::filesystem::u8path(cue)};
+        if (!result.game.is_absolute() || !std::filesystem::is_regular_file(detail::game_data_directory(result.game) / "GLOBAL.BD") ||
+            (!cue.empty() && (!result.cue.is_absolute() || !std::filesystem::is_regular_file(result.cue)))) {
+            throw std::runtime_error("Saved data or CD location unavailable. Supply the game folder again");
+        }
+        return result;
+    };
+    auto result = read();
+    Installation second;
+    if (input.peek() != EOF) {
+        second = read();
+        if (input.peek() != EOF) { throw std::runtime_error("Unexpected installation data"); }
     }
-    Installation result{std::filesystem::u8path(game), std::filesystem::u8path(cue)};
-    if (!result.game.is_absolute() || !std::filesystem::is_regular_file(detail::game_data_directory(result.game) / "GLOBAL.BD") ||
-        (!cue.empty() && (!result.cue.is_absolute() || !std::filesystem::is_regular_file(result.cue)))) {
-        throw std::runtime_error("Saved data or CD location unavailable. Supply the game folder again");
-    }
+    if (alternate) { *alternate = std::move(second); }
     return result;
 }
 
-void save_installation(const std::filesystem::path& path, const Installation& installation) {
+void save_installation(const std::filesystem::path& path, const Installation& primary,
+                       const Installation& alternate) {
     const auto encode = [](const std::filesystem::path& value) {
         const auto text = value.empty() ? std::string{} : std::filesystem::absolute(value).u8string();
         if (text.find_first_of("\r\n\0", 0, 3) != std::string::npos) {
@@ -154,13 +177,18 @@ void save_installation(const std::filesystem::path& path, const Installation& in
         }
         return text + "\n";
     };
-    const auto data = detail::game_data_directory(installation.game);
-    if (!std::filesystem::is_regular_file(data / "GLOBAL.BD") ||
-        (!installation.cue.empty() && !std::filesystem::is_regular_file(installation.cue))) {
-        throw std::runtime_error("Cannot remember missing installation");
-    }
-    detail::validate_atomic_destination(path, {data / "SWIV.CFG", installation.cue});
-    const auto text = encode(installation.game) + encode(installation.cue);
+    const auto pair = [&](const Installation& installation) {
+        const auto data = detail::game_data_directory(installation.game);
+        if (!std::filesystem::is_regular_file(data / "GLOBAL.BD") ||
+            (!installation.cue.empty() && !std::filesystem::is_regular_file(installation.cue))) {
+            throw std::runtime_error("Cannot remember missing installation");
+        }
+        detail::validate_atomic_destination(path, {data / "SWIV.CFG", installation.cue});
+        return encode(installation.game) + encode(installation.cue);
+    };
+    auto text = pair(primary);
+    if (!alternate.game.empty()) { text += pair(alternate); }
+    else if (!alternate.cue.empty()) { throw std::runtime_error("CD music needs a second game"); }
     detail::save_atomic_file(path, {text.begin(), text.end()});
 }
 

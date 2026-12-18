@@ -4,6 +4,7 @@
 #include <mmsystem.h>
 
 #include "window.hpp"
+#include "menu_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,7 +55,7 @@ enum Command : UINT {
 constexpr int volume_menu_step = 10;
 constexpr int presentation_menu_step = 25;
 
-HMENU submenu(HMENU parent, const wchar_t* label) {
+HMENU add_submenu(HMENU parent, const wchar_t* label) {
     const auto menu = CreatePopupMenu();
     if (!menu) { throw std::runtime_error("Cannot create native options menu"); }
     if (!AppendMenuW(parent, MF_POPUP, reinterpret_cast<UINT_PTR>(menu), label)) {
@@ -64,7 +65,7 @@ HMENU submenu(HMENU parent, const wchar_t* label) {
     return menu;
 }
 
-void item(HMENU menu, UINT command, const wchar_t* label) {
+void add_item(HMENU menu, UINT command, const wchar_t* label) {
     if (!AppendMenuW(menu, MF_STRING, command, label)) {
         throw std::runtime_error("Cannot add native menu option");
     }
@@ -152,6 +153,7 @@ public:
         release_surface();
     }
 
+    MenuPointer take_menu_pointer() { return std::exchange(pointer_, {}); }
     bool take_native_menu_request() {
         const bool pause = pad_.take_pause();
         return std::exchange(native_menu_requested_, false) || pause;
@@ -198,6 +200,7 @@ public:
         notice_ = std::move(message);
     }
     void release_input() {
+        pointer_ = {};
         pad_.release_input();
         keys_.fill(false);
         time_reset_ = true;
@@ -259,6 +262,66 @@ private:
         const wchar_t* label;
         int minimum, maximum;
     };
+
+    struct Caption {
+        HMENU menu;
+        UINT position;
+        std::wstring english;
+    };
+    std::vector<Caption> captions_;
+    unsigned bar_language_ = 0;
+
+    void remember_caption(HMENU menu, const wchar_t* label) {
+        if (label[0] >= L'0' && label[0] <= L'9') { return; }
+        captions_.push_back({menu, static_cast<UINT>(GetMenuItemCount(menu) - 1), label});
+    }
+
+    HMENU submenu(HMENU parent, const wchar_t* label) {
+        const auto result = add_submenu(parent, label);
+        remember_caption(parent, label);
+        return result;
+    }
+
+    void item(HMENU menu, UINT command, const wchar_t* label) {
+        add_item(menu, command, label);
+        remember_caption(menu, label);
+    }
+
+    void translate_bar() {
+        const auto language = options_.game_language.value_or(0);
+        if (language == bar_language_) { return; }
+        MenuText text;
+        text.select(language);
+        for (const auto& caption : captions_) {
+            auto label = caption.english;
+            if (language && language < menu_language_count) {
+                const auto end = label.find_first_of(L"(\t");
+                auto key = label.substr(0, end);
+                if (!key.empty() && key.back() == L' ') { key.pop_back(); }
+                if (key == L"&Effects && movies") { key = L"Effects and movies"; }
+                std::string id;
+                for (auto ch : key) {
+                    if (ch != L'&') { id += static_cast<char>(ch); }
+                }
+                if (!text.contains(id)) { continue; }
+                auto translated = L"&" + text.wide(id);
+                if (end != label.npos) {
+                    if (label[end] == L'(') { translated += L' '; }
+                    translated += label.substr(end);
+                }
+                label = std::move(translated);
+            }
+            MENUITEMINFOW info{};
+            info.cbSize = sizeof(info);
+            info.fMask = MIIM_STRING;
+            info.dwTypeData = label.data();
+            if (!SetMenuItemInfoW(caption.menu, caption.position, TRUE, &info)) {
+                throw std::runtime_error("Cannot change menu language");
+            }
+        }
+        bar_language_ = language;
+        if (handle_) { DrawMenuBar(handle_); }
+    }
 
     void create_menu() {
         menu_ = CreateMenu();
@@ -337,6 +400,7 @@ private:
     }
 
     void update_menu() {
+        translate_bar();
         for (const auto& setting : presentation_menus_) {
             CheckMenuRadioItem(setting.menu, setting.command + setting.minimum,
                                setting.command + setting.maximum,
@@ -549,6 +613,22 @@ private:
         case WM_EXITSIZEMOVE:
             self->time_reset_ = true;
             return 0;
+        case WM_MOUSEWHEEL:
+            self->pointer_.wheel = static_cast<short>(word >> 16);
+            return 0;
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN: {
+            RECT area{};
+            GetClientRect(handle, &area);
+            self->pointer_.point(static_cast<short>(value), static_cast<short>(value >> 16),
+                                 area.right, area.bottom, self->options_.scaling);
+            if (message != WM_MOUSEMOVE) {
+                self->pointer_.click = message == WM_LBUTTONDOWN;
+                self->pointer_.back = message == WM_RBUTTONDOWN;
+            }
+            return 0;
+        }
         case WM_KEYDOWN:
         case WM_KEYUP:
         case WM_SYSKEYDOWN:
@@ -655,6 +735,7 @@ private:
     BITMAPINFO info_{};
     NativeInput inputs_;
     PadInput pad_{inputs_, options_.controller};
+    MenuPointer pointer_;
     bool native_menu_requested_ = false, back_ = false;
     KeyboardState keys_{};
     EscapeAction escape_action_ = EscapeAction::quit;
@@ -675,7 +756,9 @@ void Window::notice(std::string message) {
 bool Window::poll() { return impl_->poll(); }
 bool Window::focused() const { return impl_->focused(); }
 KeyboardState Window::keys() const { return impl_->keys(); }
-void Window::present(const MissionFrame& frame) { impl_->present(frame); }
+void Window::present(const MissionFrame& frame, std::chrono::steady_clock::time_point) {
+    impl_->present(frame);
+}
 void Window::escape_action(EscapeAction action) { impl_->escape_action(action); }
 NativeOptions Window::options() const { return impl_->options(); }
 RenderBackend Window::backend() const { return RenderBackend::software; }
@@ -686,6 +769,7 @@ void Window::controller(const PadSample& sample) { impl_->controller(sample); }
 void Window::gameplay_bindings(const std::array<std::uint32_t, 11>& bindings) {
     impl_->gameplay_bindings(bindings);
 }
+MenuPointer Window::take_menu_pointer() { return impl_->take_menu_pointer(); }
 bool Window::take_native_menu_request() { return impl_->take_native_menu_request(); }
 void Window::configure(const NativeOptions& options) { impl_->configure(options); }
 bool Window::take_time_reset() { return impl_->take_time_reset(); }

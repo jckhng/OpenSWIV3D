@@ -1,8 +1,11 @@
 #include "../src/native_campaign.hpp"
+#include "../src/pad_input.hpp"
 #include "../src/menu_scene.hpp"
 #include "../src/menu_sounds.hpp"
 #include "../src/input_script.hpp"
 #include <algorithm>
+#include "../src/menu_text.hpp"
+#include <chrono>
 #include <fstream>
 #include <iostream>
 
@@ -73,19 +76,99 @@ void test_map() {
     require(menu.update(keys, options) == NativeMenuChange::map, "Map did not restore pause selection");
 }
 
-void test_navigation() {
+void test_records() {
+    using namespace swiv3d;
+    using namespace swiv3d::host;
+    const auto path = std::filesystem::temp_directory_path() /
+        ("swiv3d-records-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt");
+    require(!std::filesystem::exists(path), "Records test needs a fresh path");
+    MissionState state;
+    FrontendState request;
+    request.level = 2;
+    MissionResult result{MissionOutcome::completed};
+    result.elapsed_updates = 400;
+    result.level_score = 750;
+    const auto save = [&] { save_record(path, "campaign", 3, request, state, result); };
+    state.phase = MissionPhase::failed;
+    save();
+    state.phase = MissionPhase::completed;
+    request.cheat_mode = true;
+    save();
+    require(!std::filesystem::exists(path), "Cheat or loss unlocked replay");
+    request.cheat_mode = false;
+    state.statistics.structures = 4;
+    state.statistics.credit(true, 1);
+    state.statistics.credit(false, 2);
+    state.statistics.credit(false, 3);
+    state.statistics.credit(false, 3 + ArcadeState::window);
+    require(state.statistics.chain == 1, "Destruction chain did not reset");
+    save();
+    require(read_records(path, "campaign", 3).at(2).medal == Medal::silver, "Missing chain medal");
+    result.level_score = 400;
+    result.elapsed_updates = 320;
+    state.secrets = state.weapons.secrets = 1;
+    save();
+    const auto record = read_records(path, "campaign", 3).at(2);
+    require(record.score == 750 && record.ticks == 320 && record.medal == Medal::gold &&
+            record.chain == 3 && record.destruction == 25 && record.enemies == 3 && record.secrets == 1,
+            "Independent bests, enemies or medal were lost");
+    bool rejected = false;
+    try { read_records(path, "other", 3); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Records crossed campaigns");
+    std::ofstream(path, std::ios::app) << "broken";
+    rejected = false;
+    try { save(); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Corrupt records overwritten");
+    std::filesystem::remove(path);
+}
+
+swiv3d::host::PadControl menu_button(unsigned scan) {
+    using swiv3d::host::PadControl;
+    switch (scan) {
+    case 0xc8: return PadControl::up;
+    case 0xd0: return PadControl::down;
+    case 0xcb: return PadControl::left;
+    case 0xcd: return PadControl::right;
+    case 0x1c: return PadControl::a;
+    case 0x01: return PadControl::b;
+    case 0x0e: return PadControl::x;
+    default: throw std::runtime_error("Unknown menu button");
+    }
+}
+
+struct MenuTap {
+    swiv3d::host::NativeMenu& menu;
+    swiv3d::host::NativeOptions& options;
+    swiv3d::host::InputSource source;
+    swiv3d::host::NativeInput input{};
+    swiv3d::host::PadInput pad{input, options.controller};
+
+    swiv3d::host::NativeMenuChange operator()(unsigned scan) {
+        using namespace swiv3d::host;
+        // Queue the entire tap before dispatch, as on a low frame rate host.
+        if (source == InputSource::controller) {
+            const auto button = menu_button(scan);
+            pad.control(button, true);
+            pad.control(button, false);
+        } else {
+            input.push(source, scan, true);
+            input.push(source, scan, false);
+        }
+        const auto result = menu.update(pad.keys(), options);
+        pad.dispatched();
+        require(menu.update(pad.keys(), options) == NativeMenuChange::none, "Release triggered another menu action");
+        pad.dispatched();
+        return result;
+    }
+};
+
+void test_navigation(swiv3d::host::InputSource source) {
     using namespace swiv3d;
     using namespace swiv3d::host;
     using Change = NativeMenuChange;
     NativeMenu menu;
     NativeOptions options;
-    const auto press = [&](unsigned scan) {
-        KeyboardState keys{};
-        keys[scan] = true;
-        const auto result = menu.update(keys, options);
-        menu.update({}, options);
-        return result;
-    };
+    MenuTap press{menu, options, source};
     const auto down = [&](int rows) {
         for (int i = 0; i < rows; ++i) { press(0xd0); }
     };
@@ -95,12 +178,32 @@ void test_navigation() {
     home.pilots = {{"Pilot", "Mission 3", 6}};
     home.vehicles = {{"Buggy", "Terran 3", 2}, {"Ski", "Arctic 1", 5}};
     home.recordings = {{"last", "Practice", 8}};
+    home.records.emplace(2, MissionRecord{});
+    home.levels = {"A", "B", "C"};
+    menu.open(home);
+    press(up);
+    press(up);
+    press(accept);
+    press(accept);
+    require(press(accept) == Change::repeat_mission && menu.choice() == 2, "Record opened the wrong mission");
+    press(cancel);
+    press(cancel);
     menu.open(home);
     press(accept);
     require(press(accept) == Change::continue_campaign && menu.choice() == 6, "Continue used the row as a pilot ID");
     press(cancel);
     down(1);
-    require(press(accept) == Change::new_campaign, "New campaign unavailable");
+    press(accept);
+    require(press(accept) == Change::none, "Empty name started a campaign");
+    if (source == InputSource::controller) {
+        down(1);
+        press(accept);
+        press(up);
+    } else {
+        press(0x1e);
+    }
+    require(press(accept) == Change::new_campaign && menu.pilot_name() == "A", "New campaign name unavailable");
+    press(cancel);
     down(1);
     press(accept);
     down(1);
@@ -185,7 +288,53 @@ void test_navigation() {
     chord[0xd0] = chord[accept] = true;
     require(menu.update(chord, options) == Change::none, "A direction also started a campaign");
     menu.update({}, options);
-    require(press(accept) == Change::new_campaign, "Combined input lost navigation");
+    press(accept);
+    if (source == InputSource::controller) {
+        down(1);
+        press(right);
+        press(accept);
+        press(up);
+    } else {
+        press(0x30);
+    }
+    require(press(accept) == Change::new_campaign && menu.pilot_name() == "B", "Combined input lost navigation");
+    home.setup = true;
+    menu.open(home);
+    down(10);
+    require(press(accept) == Change::setup, "Cannot edit installed campaigns");
+    menu.open(home);
+    down(1);
+    press(accept);
+    down(1);
+    press(right);
+    press(accept);
+    press(up);
+    require(press(accept) == Change::new_campaign && menu.pilot_name() == "B", "On-screen pilot entry failed");
+    home.roster = home.pilots;
+    menu.open(home);
+    down(8);
+    press(accept);
+    press(accept);
+    press(accept);
+    press(0x0e);
+    require(press(accept) == Change::rename_pilot && menu.choice() == 6 && menu.pilot_name() == "Pilo",
+            "Rename selected the wrong record");
+    press(cancel);
+    down(1);
+    press(accept);
+    require(press(accept) == Change::none, "Pilot deletion was not cancelled by default");
+    press(accept);
+    press(up);
+    require(press(accept) == Change::delete_pilot && menu.choice() == 6, "Wrong pilot deleted");
+    SessionActions defeat;
+    defeat.defeat = true;
+    menu.open(defeat);
+    require(press(accept) == Change::restart, "Early defeat offered an old retry");
+    defeat.retry = true;
+    menu.open(defeat);
+    require(press(accept) == Change::retry, "Current checkpoint unavailable");
+    down(2);
+    require(press(accept) == Change::home, "Defeat cannot return home");
     menu.open(home);
     press(up);
     press(accept);
@@ -275,6 +424,20 @@ void test_practice(const std::filesystem::path& game) {
     require(host::pilot_path(source.profile, host::GameplayMode::modern) == shared &&
             host::pilot_path(source.profile, host::GameplayMode::arcade) != shared,
             "Incorrect pilot separation");
+    for (unsigned level = 0; level < source.levels.size(); ++level) {
+        auto attempt = detail::start_practice(game, level, RuleSet::original);
+        const auto request = attempt.mission->request();
+        require(attempt.profile.empty() && request.level == level &&
+                    request.level_file == source.levels.at(level) + ".slv",
+                "Mission replay picked another level or attached a persistent pilot");
+        if (level == 2) {
+            host::SessionActions imported;
+            imported.records[0].ticks = 400;
+            host::populate_home(imported, source, *attempt.frontend, {});
+            require(imported.records.size() == 2 && imported.records.at(0).ticks == 400 &&
+                        imported.records.at(1).ticks == 0, "Pilot progress lost bests or unlocked a future level");
+        }
+    }
     for (const auto& vehicle : source.vehicles) {
         for (const auto rules : {RuleSet::original, RuleSet::arcade}) {
             auto session = detail::start_practice(game, vehicle.id, rules);
@@ -286,23 +449,47 @@ void test_practice(const std::filesystem::path& game) {
     }
 }
 
+void test_options(swiv3d::host::InputSource source);
+
 void run() {
     test_map();
-    test_navigation();
+    test_records();
+    using namespace swiv3d::host;
+    for (auto source : {InputSource::keyboard, InputSource::controller}) {
+        test_navigation(source);
+        test_options(source);
+    }
+    for (unsigned id = 0; id < menu_language_count; ++id) {
+        MenuText language;
+        language.select(id);
+        require(language.label("Settings") != "" && language.label("unknown") == "unknown", "Bad menu fallback");
+        if (id != 0) {
+            require(language.label("Game folders") != "Game folders", "Untranslated game folders");
+            require(language.label("Manage pilots") != "Manage pilots", "Untranslated pilot manager");
+        }
+    }
+    MenuText language;
+    language.select(1);
+    require(language.label("Settings") == "Param\x8atres",
+            "French menu conversion failed");
+    language.select(5);
+    require(language.glyph(0xa9) == 297, "Polish menu lost its character page");
+    language.select(6);
+    require(language.glyph(0x9f) == 287, "Czech menu lost its character page");
+    language.select(100);
+    require(language.label("Settings") == "Settings", "Unsupported language lost English fallback");
     using namespace swiv3d;
     detail::CampaignFiles assault;
     assault.id = "7aa41bb8077f5626";
     require(assault.title() == "Assault", "Unexpected Assault campaign label");
+}
+
+void test_options(swiv3d::host::InputSource source) {
+    using namespace swiv3d;
     using namespace swiv3d::host;
     NativeMenu menu;
     NativeOptions options;
-    const auto press = [&](unsigned scan) {
-        KeyboardState keys{};
-        keys[scan] = true;
-        const auto result = menu.update(keys, options);
-        menu.update({}, options);
-        return result;
-    };
+    MenuTap press{menu, options, source};
     constexpr unsigned left = 0xcb, right = 0xcd, down = 0xd0, up = 0xc8, accept = 0x1c, cancel = 0x01;
     const auto open_gameplay = [&] {
         menu.open({true, true});
@@ -618,6 +805,34 @@ int main(int argc, char** argv) {
                         std::count(frame.pixels.begin(), frame.pixels.end(), std::uint8_t{24}) <
                             static_cast<int>(frame.pixels.size()),
                     "Native menu resource rendering is empty");
+            host::MenuText language;
+            host::SessionActions home;
+            home.home = home.setup = true;
+            menu.open(home);
+            menu.render(globals, options);
+            const auto click = [&](int x, int y) {
+                host::MenuPointer pointer;
+                pointer.point(x, y, 320, 400, host::DisplayScaling::stretch);
+                pointer.click = true;
+                return menu.update({}, options, pointer);
+            };
+            click(160, 100);
+            menu.render(globals, options);
+            click(36, 111);
+            require(menu.pilot_name() == "A", "Pointer missed on-screen keyboard");
+            require(click(160, 85) == host::NativeMenuChange::new_campaign, "Mouse could not start");
+            std::vector<std::vector<std::uint8_t>> localized;
+            for (unsigned id = 0; id < host::menu_language_count; ++id) {
+                language.select(id, &globals);
+                require(language.uses_original("Main menu"), "Missing original menu translation");
+                menu.open(home);
+                options.game_language = id;
+                const auto rendered = menu.render(globals, options);
+                require(std::find(localized.begin(), localized.end(), rendered.pixels) == localized.end(),
+                        "Language change kept the previous menu");
+                localized.push_back(rendered.pixels);
+            }
+            options.game_language.reset();
             menu.open({true, true, {true, false, false}});
             menu.show_slots();
             auto preview = frame;

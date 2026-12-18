@@ -220,10 +220,12 @@ public:
         frame_.size = render_size(timing.resolution);
         if (output_ == RenderOutput::commands) {
             if (!assets) { assets = make_raster_assets(bytes,directory,globals); }
+            const bool glowing = effects && effect_quality_ == CombatEffectQuality::high &&
+                                 timing.lighting == LightingQuality::high && effects->has_glows();
             frame_.raster = std::make_shared<RasterScene>(
                 frame_.size, std::move(assets),
                 depth_enabled_ ? RasterDepthMode::camera : RasterDepthMode::none,
-                lighting && !lighting->lights().empty() && timing.lighting != LightingQuality::off
+                lighting && timing.lighting != LightingQuality::off && (glowing || !lighting->lights().empty())
                     ? RasterLightMode::warm
                     : RasterLightMode::none, std::move(previous));
         }
@@ -418,12 +420,17 @@ public:
             }
             position.y = std::max(position.y, clearance + 120.0f);
         }
+        const auto* wrecks = effect_quality_ == CombatEffectQuality::high ? effects_ : nullptr;
+        if (wrecks && timing.pass == RenderPass::preview && !retained_->hold_position) {
+            at.y += wrecks->impulse(w[7], w[9], timing.interpolation) *
+                    presentation_.camera_motion / full_presentation_intensity;
+        }
         frame_.camera_position = {position.x, position.y, position.z};
         frame_.camera_target = {at.x, at.y, at.z};
         frame_.camera_tilt = tilt;
         camera_ = {static_cast<int>(position.x), static_cast<int>(position.y), static_cast<int>(position.z)};
         lighting_ = LightField(lighting, timing.lighting, timing.interpolation, presentation_.flashes,
-                               {static_cast<int>(at.x), static_cast<int>(at.y), static_cast<int>(at.z)});
+                               {static_cast<int>(at.x), static_cast<int>(at.y), static_cast<int>(at.z)}, wrecks);
         forward_ = unit({at.x - position.x, at.y - position.y, at.z - position.z});
         auto right = unit(cross({0, 1, 0}, forward_));
         right.y = tilt;
@@ -431,6 +438,8 @@ public:
         auto up = unit(cross(forward_, right));
         forward_ = unit(forward_);
         right = unit(cross(up, forward_));
+        precise_right_ = right;
+        precise_up_ = up;
         right_ = scaled(right, projection_width_);
         up_ = scaled(up, projection_height_);
         direction_ = scaled(forward_, 256);
@@ -646,6 +655,21 @@ private:
         return bytes_.at(offset + (z & map_mask) * map_side + (x & map_mask));
     }
 
+    // Keep terrain, landing surfaces and models in one subpixel camera space.
+    void project_precise(Point& point, int x, int y, int z, int minimum) const {
+        const auto& eye = frame_.camera_position;
+        const double dx = x - eye[0], dy = y - eye[1], dz = z - eye[2];
+        const auto component = [&](Vector axis) { return dx * axis.x + dy * axis.y + dz * axis.z; };
+        const double forward = component(forward_) + projection_bias;
+        point.depth = static_cast<int>(std::floor(forward));
+        const double depth = std::max<double>(minimum, forward);
+        point.reciprocal = terrain_reciprocal_scale / depth;
+        point.screen_x = screen_center_x + component(precise_right_) * projection_width_ / depth;
+        point.screen_y = screen_center_y - component(precise_up_) * projection_height_ / depth;
+        point.x = static_cast<int>(std::ceil(point.screen_x));
+        point.y = static_cast<int>(std::floor(point.screen_y));
+    }
+
     Point project(MapPoint map, bool detailed, Point retained = {}) const {
         int h = sample(height_offset_, map.x, map.z) * 4;
         int texture = sample(texture_offset_, map.x, map.z);
@@ -692,12 +716,7 @@ private:
         const int forward = dot(relative, direction_);
         retained.depth = shift(forward, 8) + projection_bias;
         if (detailed && !legacy_raster_ && detail_ >= terrain_detail_threshold) {
-            const double depth = std::max<double>(near_depth, forward / 256.0 + projection_bias);
-            retained.reciprocal = terrain_reciprocal_scale / depth;
-            retained.screen_x = screen_center_x + dot(relative, right_) / depth;
-            retained.screen_y = screen_center_y - dot(relative, up_) / depth;
-            retained.x = static_cast<int>(std::ceil(retained.screen_x));
-            retained.y = static_cast<int>(std::floor(retained.screen_y));
+            project_precise(retained, map.x * 64, h, map.z * 64, near_depth);
         } else if (retained.depth > 0) {
             retained.x = dot(relative, right_) / retained.depth + screen_center_x;
             retained.y = screen_center_y - dot(relative, up_) / retained.depth;
@@ -961,21 +980,25 @@ private:
         // Reject a vertex only when all its adjoining cells are outside the view.
         // Map heights are four times a byte, plus up to 16 units of water motion.
         constexpr int middle_height = 510, height_radius = middle_height + 16;
-        const auto extent = [](IntVector axis) {
-            return spacing * (std::abs(axis.x) + std::abs(axis.z)) + height_radius * std::abs(axis.y);
+        // Cull with the same fractional eye and basis as project_precise. A rounded
+        // axis can otherwise drop a shared ridge column at a worker boundary.
+        const auto extent = [](Vector axis) {
+            return spacing * (std::abs(double(axis.x)) + std::abs(double(axis.z))) +
+                   height_radius * std::abs(double(axis.y));
         };
-        const int depth_extent = (extent(direction_) + 255) / 256;
-        const int side_extent = extent(right_);
+        const double depth_extent = extent(forward_);
+        const double side_extent = extent(precise_right_) * projection_width_;
+        const auto& eye = frame_.camera_position;
         const int half_width = screen_max_x - screen_center_x;
         const auto fill = [&](std::vector<TerrainVertex>& vertices, int z) {
             for (int i = 0; i < static_cast<int>(vertices.size()); ++i) {
                 const int x = center_x + i - radius;
                 if (state_.ground_effects.active == no_entity) {
-                    const IntVector relative{x * spacing - camera_.x, middle_height - camera_.y,
-                                             z * spacing - camera_.z};
-                    const int depth = dot(relative, direction_) / 256 + projection_bias;
-                    const int limit = std::max(near_depth, depth + depth_extent);
-                    const int side = dot(relative, right_);
+                    const double dx = x * spacing - eye[0], dy = middle_height - eye[1], dz = z * spacing - eye[2];
+                    const auto component = [&](Vector axis) { return dx * axis.x + dy * axis.y + dz * axis.z; };
+                    const double depth = component(forward_) + projection_bias;
+                    const double limit = std::max<double>(near_depth, depth + depth_extent);
+                    const double side = component(precise_right_) * projection_width_;
                     if (depth + depth_extent < near_depth || depth - depth_extent > far_depth_ ||
                         std::abs(side) > half_width * limit + side_extent) {
                         vertices[i].depth = INT32_MIN;
@@ -983,7 +1006,7 @@ private:
                     }
                     // Bound adjoining cells against both band edges. Allow one depth unit for rounding.
                     if (band.batch) {
-                        const int closest = std::max(near_depth, depth - depth_extent - 1);
+                        const double closest = std::max<double>(near_depth, depth - depth_extent - 1);
                         const int left = band.left - screen_center_x;
                         const int right = band.right - screen_center_x;
                         if (side + side_extent < left * (left < 0 ? limit + 1 : closest) ||
@@ -1034,9 +1057,9 @@ private:
         }
     }
 
+    template <int band_count>
     void terrain_bands() {
         // Columns own their horizon, gaps and ridge clips. Workers never touch the shared raster queue.
-        constexpr int band_count = 4;
         static thread_local std::array<TerrainBatch, band_count> scratch;
         std::array<TerrainBand, band_count> bands;
         std::array<std::future<void>, band_count - 1> workers;
@@ -1071,7 +1094,11 @@ private:
             // Smaller views and software frames avoid the worker and buffer-copy costs.
             static const auto cores = std::thread::hardware_concurrency();
             if (frame_.raster && frame_width_ >= 1280 && cores >= 4) {
-                terrain_bands();
+                if (cores >= 8) {
+                    terrain_bands<8>();
+                } else {
+                    terrain_bands<4>();
+                }
             } else {
                 terrain_mesh({screen_min_x, screen_max_x + 1});
             }
@@ -1439,8 +1466,15 @@ private:
         const int sight = assisted ? state_.arcade.turret.target : player[22];
         const int cell_x = shift(player[7], 17), cell_z = shift(player[9], 17);
         const auto component = [&](int field, int angle) { return field == 0 ? sine(angle) : cosine(angle); };
-        for (int gz = cell_z - object_radius_; gz <= cell_z + object_radius_; ++gz) {
-            for (int gx = cell_x - object_radius_; gx <= cell_x + object_radius_; ++gx) {
+        // Include the far corners of a wide frustum even when the player crosses a grid line.
+        int radius = object_radius_;
+        if (!legacy_raster_ && output_ != RenderOutput::feedback && far_depth_ > original_draw_depth) {
+            constexpr int grid_side = 512;
+            const double extent = std::hypot(1.0, frame_width_ * 0.5 / std::max(1, projection_width_));
+            radius = std::min(31, 1 + static_cast<int>(std::ceil(extent * far_depth_ / grid_side)));
+        }
+        for (int gz = cell_z - radius; gz <= cell_z + radius; ++gz) {
+            for (int gx = cell_x - radius; gx <= cell_x + radius; ++gx) {
                 auto slot = state_.grid[(gz & 63) * 64 + (gx & 63)];
                 while (slot != no_entity) {
                     const auto actor_slot = slot;
@@ -1516,7 +1550,7 @@ private:
                         if (!state_.objective_targets.empty() && actor_slot == state_.objective_targets.front().entity) { objective_ = marker; }
                     }
                     // Stagger distant model swaps across a grove without changing their positions.
-                    const int lod_depth = fog_ == DistanceFog::haze
+                    const int lod_depth = !legacy_raster_ || fog_ == DistanceFog::haze
                         ? center_depth + static_cast<int>((unsigned(actor_slot) * 2654435761u) >> 24) - 128
                         : center_depth;
                     const auto replacement =
@@ -1584,9 +1618,19 @@ private:
                         const IntVector position{world_x - camera_.x, y - camera_.y, world_z - camera_.z};
                         Point point;
                         point.light = lighting_.sample(world_x, y, world_z);
-                        point.depth = shift(dot(position, direction_), 8) + projection_bias;
-                        point.x = point.depth < 1 ? screen_max_x : screen_center_x + dot(position, right_) / point.depth;
-                        point.y = point.depth < 1 ? screen_max_y : screen_center_y - dot(position, up_) / point.depth;
+                        if (!legacy_raster_ && detail_ >= terrain_detail_threshold) {
+                            project_precise(point, world_x, y, world_z, 1);
+                        } else {
+                            point.depth = shift(dot(position, direction_), 8) + projection_bias;
+                            if (point.depth > 0) {
+                                point.x = screen_center_x + dot(position, right_) / point.depth;
+                                point.y = screen_center_y - dot(position, up_) / point.depth;
+                            }
+                        }
+                        if (point.depth < 1) {
+                            point.x = screen_max_x;
+                            point.y = screen_max_y;
+                        }
                         vertices.push_back(point);
                     }
                     int lx = 147, ly = 147, lz = 147;
@@ -1784,12 +1828,13 @@ private:
             point.y = polygon[13 + i];
             point.u = polygon[4 + i];
             point.v = polygon[7 + i];
+            point.depth = polygon[20 + i];
         }
         const RasterRect clip{screen_min_x, screen_min_y + 1, screen_max_x - screen_min_x + 1,
                               screen_max_y - screen_min_y};
-        shadow_columns(vertices, clip, [&](RasterSpan span) {
+        shadow_columns(vertices, clip, [&](RasterSpan span, double depth) {
             for (const auto& crest : columns_[span.x].clips) {
-                if (crest.first < polygon[0]) {
+                if (crest.first < depth) {
                     span.height = std::min(span.height, crest.second + 1 - span.y);
                 }
             }
@@ -2069,7 +2114,7 @@ private:
     int projection_width_ = 319, detail_ = 240;
     PresentationOptions presentation_;
     IntVector camera_{}, direction_{}, right_{}, up_{}, horizontal_right_{};
-    Vector forward_{};
+    Vector forward_{}, precise_right_{}, precise_up_{};
     MapPoint horizontal_{}, vertical_{};
     std::vector<Column> columns_;
     int frame_width_ = static_cast<int>(image_width), frame_height_ = static_cast<int>(image_height);

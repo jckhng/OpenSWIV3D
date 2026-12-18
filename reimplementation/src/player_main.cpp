@@ -150,13 +150,14 @@ bool enhanced_presentation(const swiv3d::host::NativeOptions& options) {
            !swiv3d::original_presentation(options.presentation);
 }
 
-enum class Destination { quit, home, edition, session };
+enum class Destination { quit, home, edition, session, setup };
 
 struct PlayerFlow {
     swiv3d::host::CampaignSource source;
     std::optional<swiv3d::host::CampaignSource> alternate;
     bool home = false;
     bool practice = false;
+    bool repeat_mission = false;
     bool native_campaign = false;
     std::optional<swiv3d::host::NativeMenu> switching_menu;
     std::unique_ptr<swiv3d::host::Window> window;
@@ -228,7 +229,10 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
         if (strength > 0) {
             impacts.trigger(strength);
 #ifdef SWIV3D_SDL_HOST
-            input.impact(strength);
+            const auto motion = window.options().presentation.camera_motion;
+            if (motion > 0) {
+                input.impact(strength * motion / swiv3d::full_presentation_intensity);
+            }
 #endif
         }
     };
@@ -333,11 +337,13 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
     }
     session.resumed = false;
     bool suspended = false;
-    bool naming_pilot = false;
+    bool defeat_shown = false;
     auto destination = Destination::quit;
     using Change = swiv3d::host::NativeMenuChange;
     const bool arcade = session.rules == swiv3d::RuleSet::arcade;
     auto directory = arcade ? options_path.parent_path() / "arcade" : options_path.parent_path();
+    const auto records_path = directory / "mission-records.txt";
+    bool result_seen = false;
     if (flow.practice) { directory /= "practice"; }
     std::vector<std::filesystem::path> library;
     swiv3d::detail::ArcadeCheckpoint checkpoint_retry;
@@ -351,6 +357,22 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
     swiv3d::detail::ReplayBuffer recording;
     recording.rendered(session, {}, timing.frames_per_second);
     const auto record_frame = [&](const auto& keys) {
+        const auto& source = flow.source;
+        if (session.frontend->state().phase != swiv3d::FrontendPhase::mission_results) {
+            result_seen = false;
+        } else if (!result_seen && !source.id.empty() && (!flow.practice || flow.repeat_mission) && session.mission) {
+            result_seen = true;
+            try {
+                const auto result = session.mission->result();
+                if (result.outcome == swiv3d::MissionOutcome::completed) {
+                    swiv3d::detail::validate_atomic_destination(records_path, {session.profile, options_path});
+                    swiv3d::host::save_record(records_path, source.id, source.levels.size(), session.mission->request(),
+                                              session.mission->state(), result);
+                }
+            } catch (const std::exception& error) {
+                std::cerr << "Mission record was not saved: " << error.what() << '\n';
+            }
+        }
         if (arcade && !flow.practice) {
             try {
                 checkpoint_retry.observe(session, retry_path, options_path);
@@ -405,7 +427,18 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
             actions.occupied[i] = std::filesystem::is_regular_file(slots[i], error);
         }
         actions.practice = flow.practice;
+        actions.pilot_language = session.frontend->state().language;
+        actions.defeat = checkpoint_retry.defeated() && !defeat_shown;
+        actions.retry = actions.defeat && checkpoint_retry.has_retry();
         if (flow.home) {
+#ifdef _WIN32
+            actions.setup = true;
+#endif
+            try {
+                actions.records = swiv3d::host::read_records(records_path, flow.source.id, flow.source.levels.size());
+            } catch (const std::exception& error) {
+                std::cerr << "Mission records unavailable: " << error.what() << '\n';
+            }
             library = swiv3d::host::recordings(directory);
             swiv3d::host::populate_home(actions, flow.source, *session.frontend, library);
             if (flow.alternate) { actions.alternate = flow.alternate->name; }
@@ -448,9 +481,11 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
             preview.pass = swiv3d::RenderPass::preview;
             preview.output = swiv3d::RenderOutput::pixels;
             if (action == Change::restart) {
-                frame = swiv3d::detail::restart_mission(session, timing);
+                frame = checkpoint_retry.defeated() ? checkpoint_retry.restart(session, timing)
+                                                    : swiv3d::detail::restart_mission(session, timing);
             } else {
-                auto restored = swiv3d::detail::resume_session(session, suspend_path);
+                auto restored = action == Change::retry
+                    ? checkpoint_retry.retry(session) : swiv3d::detail::resume_session(session, suspend_path);
                 auto restored_frame = swiv3d::detail::render_session(restored, preview);
                 session.cutscene.reset();
                 session = std::move(restored);
@@ -460,7 +495,10 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                 frame = std::move(restored_frame);
             }
             survey = {};
-            checkpoint_retry = {};
+            if (action == Change::retry) { checkpoint_retry.resumed(session); }
+            else { checkpoint_retry = {}; }
+            defeat_shown = false;
+            previous_state.reset();
             recording = {};
             recording.rendered(session, {}, timing.frames_per_second);
             record_location();
@@ -482,7 +520,7 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     : frame);
         } catch (const std::exception& error) {
             audio.playback(swiv3d::host::AudioPlayback::playing);
-            native_menu.notice(error.what());
+            native_menu.error(error.what(), action == Change::save || action == Change::suspend ? "Cannot save mission" : "Cannot load mission");
             next = previous = Clock::now();
         }
         return false;
@@ -493,15 +531,9 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
         using Phase = swiv3d::FrontendPhase;
         const auto state = session.frontend->state();
         const auto phase = state.phase;
-        if (naming_pilot && phase != Phase::pilot_name) {
-            naming_pilot = false;
-            if (phase == Phase::main_menu) {
-                swiv3d::detail::launch_campaign(session, state.player, window.options().game_language);
-                window.release_input();
-                return Destination::session;
-            }
-            destination = Destination::home;
-            break;
+        if (checkpoint_retry.defeated() && !defeat_shown && phase == Phase::mission_results) {
+            open_options(Change::none);
+            defeat_shown = true;
         }
         if (!flow.home && !session.cutscene &&
             ((flow.practice && (phase == Phase::main_menu || state.level != practice_level)) ||
@@ -559,35 +591,47 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
         if (native_menu.active()) {
             poll_input(swiv3d::host::InputFocus::background,swiv3d::host::PointerMode::free);
             auto options = window.options();
-            const auto change = native_menu.update(window.keys(),options);
+            const auto change = native_menu.update(window.keys(), options, window.take_menu_pointer());
             if (const int sound = native_menu.take_sound()) {
                 audio.clear();
                 audio.submit(flow.sounds->samples(sound, options.audio));
             }
             window.dispatched();
             if (change == Change::quit) { break; }
+            if (change == Change::setup) {
+                destination = Destination::setup;
+                break;
+            }
             if (change == Change::home || change == Change::edition) {
                 if (change == Change::edition) { flow.switching_menu = std::move(native_menu); }
                 destination = change == Change::home ? Destination::home : Destination::edition;
                 break;
             }
-            if (change == Change::pilots || change == Change::new_campaign) {
+            if (change == Change::pilots) {
+                session.mission->menu_header(session.frontend->state());
+                flow.home = false;
+                flow.native_campaign = false;
+                close_native_menu();
+            }
+            if (change == Change::rename_pilot || change == Change::delete_pilot) {
                 try {
-                    if (change == Change::new_campaign) {
-                        session.frontend->create_campaign_pilot();
-                        naming_pilot = true;
+                    auto edited = std::make_unique<swiv3d::Frontend>(session.globals, session.frontend->configuration_file());
+                    if (change == Change::rename_pilot) {
+                        edited->rename_pilot(native_menu.choice(), native_menu.pilot_name());
+                    } else {
+                        edited->delete_pilot(native_menu.choice());
                     }
-                    session.mission->menu_header(session.frontend->state());
-                    flow.home = false;
-                    flow.native_campaign = naming_pilot;
-                    close_native_menu();
+                    swiv3d::detail::save_atomic_file(session.profile, edited->configuration_file());
+                    destination = Destination::home;
+                    break;
                 } catch (const std::exception& error) {
-                    native_menu.notice(error.what());
+                    native_menu.error(error.what(), "Cannot edit pilot");
                 }
             }
-            if (change == Change::practice || change == Change::continue_campaign) {
+            if (change == Change::practice || change == Change::repeat_mission ||
+                change == Change::continue_campaign || change == Change::new_campaign) {
                 try {
-                    const bool practice = change == Change::practice;
+                    const bool practice = change == Change::practice || change == Change::repeat_mission;
                     auto next_session = practice
                         ? swiv3d::detail::start_practice(session.game, native_menu.choice(), session.rules, options.game_language)
                         : swiv3d::detail::start_lobby(session.game, session.profile);
@@ -599,7 +643,14 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     }
                     if (!practice) {
                         next_session.frontend->devices({true, true});
-                        swiv3d::detail::launch_campaign(next_session, native_menu.choice(), options.game_language);
+                        auto slot = native_menu.choice();
+                        std::vector<std::uint8_t> created;
+                        if (change == Change::new_campaign) {
+                            slot = next_session.frontend->add_pilot(native_menu.pilot_name());
+                            created = next_session.frontend->configuration_file();
+                        }
+                        swiv3d::detail::launch_campaign(next_session, slot, options.game_language);
+                        if (!created.empty()) { swiv3d::detail::save_atomic_file(session.profile, created); }
                     } else {
                         const auto request = next_session.frontend->state();
                         next_session.audio->music_track(request.tracks.at(request.music_type));
@@ -609,9 +660,10 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     flow.home = false;
                     flow.native_campaign = !practice;
                     flow.practice = practice;
+                    flow.repeat_mission = change == Change::repeat_mission;
                     return Destination::session;
                 } catch (const std::exception& error) {
-                    native_menu.notice(error.what());
+                    native_menu.error(error.what(), "Cannot start mission");
                 }
             }
             if (change == Change::save_replay || change == Change::watch_replay || change == Change::replay_file) {
@@ -627,7 +679,7 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     }
                 } catch (const std::exception& error) {
                     window.release_input();
-                    native_menu.notice(error.what());
+                    native_menu.error(error.what(), "Replay error");
                 }
             }
             if (change == Change::map && session.mission) {
@@ -635,7 +687,7 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     native_menu.show_map({session.mission->state(), session.mission->resource(100),
                                           session.mission->resource(102), survey});
                 } catch (const std::exception& error) {
-                    native_menu.notice(error.what());
+                    native_menu.error(error.what(), "Map unavailable");
                 }
             }
             if ((!session.disc || session.disc->ready()) && native_menu.take_preview_request()) {
@@ -647,10 +699,10 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     preview.pass = swiv3d::RenderPass::preview;
                     native_menu.preview(caption, swiv3d::detail::render_session(saved, preview));
                 } catch (const std::exception& error) {
-                    native_menu.notice(error.what());
+                    native_menu.error(error.what(), "Cannot load mission");
                 }
             }
-            if (change == Change::save || change == Change::suspend || change == Change::resume || change == Change::restart) {
+            if (change == Change::save || change == Change::suspend || change == Change::resume || change == Change::retry || change == Change::restart) {
                 if (perform_session_action(change)) {
                     break;
                 }
@@ -668,7 +720,7 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     }
                 } catch (const std::exception& error) {
                     window.configure(old);
-                    native_menu.notice(error.what());
+                    native_menu.error(error.what(), "Cannot change settings");
                 }
                 next_menu_frame = Clock::now();
             }
@@ -702,6 +754,7 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                 for (std::uint32_t update = 0; update < updates; ++update) {
                     const auto* mission = session.mission.get();
                     const auto phase = session.frontend->state().phase;
+                    const bool was_movie = session.cutscene != nullptr;
                     if (mission) {
                         if (!previous_state) {
                             previous_state = std::make_unique<swiv3d::MissionState>();
@@ -720,9 +773,15 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                     timing.frames_per_second = swiv3d::mission_tick_rate;
                     frame = swiv3d::detail::render_session(session, timing, keys);
                     record_frame(keys);
+                    if (checkpoint_retry.defeated() && !defeat_shown) { break; }
                     record_location();
                     window.dispatched();
                     compatibility_clock.rendered();
+                    if (session.mission.get() != mission || was_movie != (session.cutscene != nullptr)) {
+                        // Synchronous loading is not elapsed play time. Present the first frame immediately.
+                        previous = Clock::now();
+                        presentation_clock = {};
+                    }
                 }
             }
             if (session.frontend->state().phase == swiv3d::FrontendPhase::quit) { break; }
@@ -730,7 +789,15 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
                 auto preview = native_presentation(timing, window.options());
                 preview.previous_state = previous_state ? &*previous_state : nullptr;
                 preview.interpolation = presentation_clock.sample(compatibility_clock.update_fraction());
-                window.present(swiv3d::detail::render_session(session, preview));
+                if (session.cutscene) {
+                    window.present(frame);
+                } else {
+                    auto deadline = Clock::time_point{};
+                    if (gpu && session.mission && previous_state) {
+                        deadline = previous + std::chrono::duration_cast<Clock::duration>(presentation_clock.swap_delay());
+                    }
+                    window.present(swiv3d::detail::render_session(session, preview), deadline);
+                }
             } else if (updates == 0) {
                 // A simulation update may have crossed the presentation deadline. Recheck before sleeping.
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -790,6 +857,16 @@ Destination play(swiv3d::detail::MissionSession& session, const std::filesystem:
 
 int main(int argc, char** argv) {
     try {
+#ifdef _WIN32
+        const bool desktop = argc == 1 || (argc == 2 && std::string(argv[1]) == "--setup");
+        char last[] = "--last-install", interactive[] = "--frontend", home[] = "--native-menu";
+        char* defaults[]{argv[0], last, interactive, home, nullptr};
+        bool setup = desktop && argc == 2;
+        if (desktop) {
+            argv = defaults;
+            argc = 4;
+        }
+#endif
         if (argc < 3) {
             throw std::runtime_error(
                 "Usage: swiv3d_player GAME --inspect [--cd-cue FILE] | --replay FILE [--cd-cue FILE]\n"
@@ -897,15 +974,38 @@ int main(int argc, char** argv) {
             }
             if (profile.empty()) { profile = base / "SWIV.CFG"; }
         }
-        const auto installation_path = profile.parent_path() / "installation.txt";
+        const auto base_settings = frontend && native_settings.empty()
+            ? swiv3d::host::default_native_options_path() : native_settings;
+        const auto base_profile = profile.empty() ? base_settings.parent_path() / "SWIV.CFG" : profile;
+        const auto installation_path = base_profile.parent_path() / "installation.txt";
+#ifdef _WIN32
+        if (desktop) { profile = base_profile; }
+#endif
         if (last_install || remember_install) {
             if (!frontend || profile.empty() || (last_install && (remember_install || !cd_cue.empty()))) {
                 throw std::runtime_error("Installation preferences require --frontend and a profile");
             }
             if (last_install) {
-                const auto saved = swiv3d::host::load_installation(installation_path);
+                swiv3d::host::Installation saved, second;
+                try {
+                    saved = swiv3d::host::load_installation(installation_path, &second);
+                } catch (const std::exception&) {
+#ifdef _WIN32
+                    if (!native_home) { throw; }
+                    setup = true;
+#else
+                    throw;
+#endif
+                }
+#ifdef _WIN32
+                if (setup) {
+                    swiv3d::host::validate_native_options_destination(installation_path, {base_profile, base_settings});
+                    if (!swiv3d::host::configure_games(installation_path, saved, second, base_settings, base_profile)) { return 0; }
+                }
+#endif
                 game = saved.game;
                 cd_cue = saved.cue;
+                if (alternate.game.empty() && alternate.cue.empty()) { alternate = second; }
             }
         }
         if ((native_home && dos_menu) || (!alternate.cue.empty() && alternate.game.empty()) ||
@@ -915,10 +1015,9 @@ int main(int argc, char** argv) {
         swiv3d::host::CampaignSource source;
         std::optional<swiv3d::host::CampaignSource> other;
         if (frontend) {
-            const auto base = native_settings.empty() ? swiv3d::host::default_native_options_path() : native_settings;
-            source = swiv3d::host::campaign_source({game, cd_cue}, base, profile);
+            source = swiv3d::host::campaign_source({game, cd_cue}, base_settings, profile);
             if (!alternate.game.empty()) {
-                other = swiv3d::host::campaign_source(alternate, base, profile);
+                other = swiv3d::host::campaign_source(alternate, base_settings, profile);
                 if (other->id == source.id) { throw std::runtime_error("Campaigns must be different editions"); }
             }
             native_settings = source.settings;
@@ -984,7 +1083,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32) || defined(SWIV3D_SDL_HOST)
         if (remember_install) {
             swiv3d::host::validate_native_options_destination(installation_path, {profile, native_settings});
-            swiv3d::host::save_installation(installation_path, {game, cd_cue});
+            swiv3d::host::save_installation(installation_path, {game, cd_cue}, alternate);
         }
         const auto output = arguments.empty() ? std::filesystem::path{} : std::filesystem::path(arguments[1]);
         PlayerFlow flow;
@@ -999,6 +1098,26 @@ int main(int argc, char** argv) {
                 flow.source = swiv3d::host::campaign_source({game, cd_cue},
                     native_settings.empty() ? swiv3d::host::default_native_options_path() : native_settings, profile);
             }
+#ifdef _WIN32
+            if (destination == Destination::setup) {
+                auto primary = flow.source.installation;
+                auto second = flow.alternate ? flow.alternate->installation : swiv3d::host::Installation{};
+                flow.audio.reset();
+                flow.window.reset();
+                swiv3d::host::validate_native_options_destination(installation_path, {base_profile, base_settings});
+                if (swiv3d::host::configure_games(installation_path, primary, second, base_settings, base_profile)) {
+                    flow = {};
+                    flow.source = swiv3d::host::campaign_source(primary, base_settings, base_profile);
+                    if (!second.game.empty()) {
+                        flow.alternate = swiv3d::host::campaign_source(second, base_settings, base_profile);
+                    }
+                    game = primary.game;
+                    cd_cue = primary.cue;
+                    native_settings = flow.source.settings;
+                    profile = flow.source.profile;
+                }
+            }
+#endif
             if (destination == Destination::edition) {
                 std::swap(flow.sounds, flow.alternate_sounds);
                 std::swap(flow.disc, flow.alternate_disc);
@@ -1016,6 +1135,7 @@ int main(int argc, char** argv) {
             }
             flow.home = true;
             flow.practice = false;
+            flow.repeat_mission = false;
             flow.native_campaign = false;
             session.cutscene.reset();
             session = start(true);

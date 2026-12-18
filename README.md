@@ -1,11 +1,11 @@
 # OpenSWIV3D
 
 OpenSWIV3D is an unofficial native reimplementation of SWIV 3D for DOS.
-You need your own game files. The alpha.10 prerelease supports the
+You need your own game files. The alpha.11 prerelease supports the
 17-mission original and the 25-mission **SWIV 3D Assault** campaign.
 See [tested editions](docs/INSTALL.md#check-a-game-directory) for the campaign IDs.
 
-**[Download alpha.10 for Windows](https://github.com/jckhng/OpenSWIV3D/releases/tag/v0.1.0-alpha.10)** · [Build from source](BUILDING.md)
+**[Download alpha.11 for Windows](https://github.com/jckhng/OpenSWIV3D/releases/tag/v0.1.0-alpha.11)** · [Build from source](BUILDING.md)
 
 ## Gameplay preview · alpha.10
 
@@ -16,18 +16,26 @@ See [tested editions](docs/INSTALL.md#check-a-game-directory) for the campaign I
 [poster]: https://raw.githubusercontent.com/jckhng/OpenSWIV3D/301136e33a3dd09f4a4941aa3210b133cc874273/OpenSWIV3D-preview.jpg
 [clip]: https://raw.githubusercontent.com/jckhng/OpenSWIV3D/301136e33a3dd09f4a4941aa3210b133cc874273/OpenSWIV3D-alpha10-gameplay.mp4
 
-## Play on Windows
+## Play on Windows with alpha.11
 
-1. Back up existing pilots and settings. Extract the entire `OpenSWIV3D-0.1.0-alpha.10-windows-sdl-x64.zip`
-   package to a writable folder.
-2. Drag the folder containing `GLOBAL.BD` and `DEMO.SLV` onto `Play.cmd`.
-   For an Assault disc, drag the folder containing both `GAMEDATA` and `ANIMS`.
-3. Create a pilot and choose **Keyboard**. Use the arrow keys to fly and turn,
-   comma and period to strafe, and Space to fire.
+1. Back up existing pilots and settings. Extract the entire
+   `OpenSWIV3D-0.1.0-alpha.11-windows-sdl-x64.zip` package to a writable folder.
+2. Open **OpenSWIV3D.exe**. Choose the original game folder, the Assault
+   disc folder or both. Add a CD cue sheet if you want music. Select
+   **Check and play**.
+3. Choose **New campaign** and create a pilot. Use the arrow keys to fly
+   and turn, comma and period to strafe, and Space to fire.
 
 If OpenGL is unavailable, try `Play-Software.cmd`. The separate
-`OpenSWIV3D-0.1.0-alpha.10-windows-x64.zip` package uses Win32 software rendering.
+`OpenSWIV3D-0.1.0-alpha.11-windows-x64.zip` package uses Win32 software rendering.
 See [installation and CD music](docs/INSTALL.md) for the file checklist and launch options.
+
+## New in alpha.11
+
+Choose from eight native menu languages, manage pilots and replay completed
+missions from **Mission records**. Arcade now offers checkpoint retries after
+defeat. Enhanced Plus adds longer burning wrecks, directional sparks and
+smoother terrain rendering. [See the changelog](CHANGELOG.md).
 
 ## Game modes and settings
 

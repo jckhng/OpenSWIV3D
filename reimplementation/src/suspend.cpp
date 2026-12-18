@@ -15,6 +15,7 @@ constexpr std::array<std::uint8_t, 8> suspend_magic{'O', 'S', 'W', 'I', 'V', 'S'
 constexpr std::uint32_t arcade_version = 5, turret_version = 6, orbit_version = 7;
 constexpr std::uint32_t steering_version = 8, arcade_steering_version = 9;
 constexpr std::uint32_t helicopter_version = 10, arcade_helicopter_version = 11;
+constexpr std::uint32_t statistics_version = 12, arcade_statistics_version = 13;
 constexpr std::uint64_t fingerprint_basis = UINT64_C(14695981039346656037);
 constexpr std::uint64_t fingerprint_prime = UINT64_C(1099511628211);
 
@@ -174,16 +175,29 @@ void ArcadeCheckpoint::observe(MissionSession& session, const std::filesystem::p
                                const std::filesystem::path& settings) {
     if (session.rules != RuleSet::arcade) { return; }
     const auto phase = session.frontend->state().phase;
-    if (!session.mission || session.mission.get() != owner_) {
+    if (session.mission.get() != owner_ || (phase != FrontendPhase::mission_request &&
+        phase != FrontendPhase::mission_results && !session.frontend->state().mission_menu)) {
         *this = {};
+    }
+    if (!session.mission || defeated_) { return; }
+    if (phase == FrontendPhase::mission_request && !owner_) {
+        std::vector<std::uint8_t> entry;
+        StateArchive archive(entry, StateMode::save);
+        session.frontend->checkpoint(archive);
+        entry_ = std::move(entry);
         owner_ = session.mission.get();
     }
     if (!owner_) { return; }
     if (phase == FrontendPhase::mission_results) {
-        auto snapshot = std::move(snapshot_);
-        *this = {};
-        if (!snapshot.empty() && session.mission->state().finish == FinishKind::death) {
-            save_atomic_file(path, encode_suspend(session, snapshot, path, {settings}));
+        if (session.mission->state().finish != FinishKind::death) {
+            *this = {};
+            return;
+        }
+        defeated_ = true;
+        if (!snapshot_.empty()) {
+            retry_ = encode_suspend(session, snapshot_, path, {settings});
+            snapshot_.clear();
+            save_atomic_file(path, retry_);
         }
         return;
     }
@@ -193,7 +207,7 @@ void ArcadeCheckpoint::observe(MissionSession& session, const std::filesystem::p
     frames_ = 0;
     const auto state = session.mission->state();
     constexpr unsigned first = 10 * mission_tick_rate, interval = 30 * mission_tick_rate;
-    const unsigned due = snapshot_.empty() ? first : last_tick_ + interval;
+    const unsigned due = last_tick_ == 0 ? first : last_tick_ + interval;
     if (state.tick < due || state.finish != FinishKind::none ||
         state.flight.control != PlayerControl::normal || state.extracting) { return; }
     const auto player = std::find_if(state.entities.begin(), state.entities.end(),
@@ -201,6 +215,21 @@ void ArcadeCheckpoint::observe(MissionSession& session, const std::filesystem::p
     if (player == state.entities.end() || player->words[2] < normal_health / 2) { return; }
     snapshot_ = capture_session(session);
     last_tick_ = state.tick;
+}
+
+MissionSession ArcadeCheckpoint::retry(const MissionSession& current) const {
+    StateArchive::require(defeated_ && has_retry() && owner_ == current.mission.get(), "No checkpoint for this attempt");
+    // Never substitute another pilot's on-disk checkpoint after an early death.
+    auto restored = restore_session(current.game, retry_, current.profile, current.cd_cue, current.disc);
+    restored.asset_pack = current.asset_pack;
+    return restored;
+}
+
+void ArcadeCheckpoint::resumed(const MissionSession& session) {
+    // A second quick defeat should still offer the last safe point.
+    owner_ = session.mission.get();
+    defeated_ = false;
+    frames_ = 0;
 }
 
 bool can_suspend(const MissionSession& session) {
@@ -264,7 +293,7 @@ std::vector<std::uint8_t> encode_suspend(MissionSession& session, const std::vec
     archive(resources);
     payload.insert(payload.end(), snapshot.begin(), snapshot.end());
     auto magic = suspend_magic;
-    auto version = session.rules == RuleSet::arcade ? arcade_helicopter_version : helicopter_version;
+    auto version = session.rules == RuleSet::arcade ? arcade_statistics_version : statistics_version;
     auto hash = state_fingerprint(payload);
     std::vector<std::uint8_t> file;
     StateArchive header(file, StateMode::save);
@@ -302,7 +331,7 @@ MissionSession restore_session(const std::filesystem::path& folder, std::vector<
     StateArchive header(file, StateMode::load);
     header(magic, version, hash, payload);
     header.finish();
-    StateArchive::require(magic == suspend_magic && version >= 1 && version <= arcade_helicopter_version,
+    StateArchive::require(magic == suspend_magic && version >= 1 && version <= arcade_statistics_version,
                           "Unsupported mission suspend format");
     StateArchive::require(hash == state_fingerprint(payload), "Mission suspend checksum differs");
     StateArchive archive(payload, StateMode::load);
@@ -322,7 +351,8 @@ MissionSession restore_session(const std::filesystem::path& folder, std::vector<
     }
     MissionSession session{Archive::open(game / "GLOBAL.BD")};
     const bool arcade = (version >= arcade_version && version <= orbit_version) ||
-                        version == arcade_steering_version || version == arcade_helicopter_version;
+                        version == arcade_steering_version || version == arcade_helicopter_version ||
+                        version == arcade_statistics_version;
     session.rules = arcade ? RuleSet::arcade : RuleSet::original;
     session.game = game;
     session.profile = profile;
@@ -348,7 +378,8 @@ MissionSession restore_session(const std::filesystem::path& folder, std::vector<
     session.frontend->checkpoint(archive);
     session.mission =
         std::make_unique<Mission>(Archive::open(level), request, configuration, &session.globals, session.rules);
-    const auto format = version >= helicopter_version ? ArcadeFormat::helicopter :
+    const auto format = version >= statistics_version ? ArcadeFormat::statistics :
+                        version >= helicopter_version ? ArcadeFormat::helicopter :
                         version >= steering_version ? ArcadeFormat::steering :
                         version >= orbit_version ? ArcadeFormat::orbit :
                         version >= turret_version ? ArcadeFormat::turret : ArcadeFormat::streak;

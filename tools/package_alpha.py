@@ -10,7 +10,7 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 TITLE = "OpenSWIV3D"
-VERSION = "0.1.0-alpha.10"
+VERSION = "0.1.0-alpha.11"
 DOCS = ("README.md", "BUILDING.md", "NOTICE.md", "TESTING.md", "LICENSE", "Play.cmd", "CHANGELOG.md")
 PLAYER_FILES = ("swiv3d_player.exe", "swiv3d_smacker.dll")
 BUILD_PATH = re.compile(rb"[A-Z]:[\\/][ -~]+\.(?:pdb|cpp|c|hpp|h)\x00", re.IGNORECASE)
@@ -110,14 +110,15 @@ def main():
     copy_files(PROJECT, output, (DECODER / name for name in DECODER_FILES))
     if args.kind == "source":
         copy_files(docs, output, (".gitignore", ".gitattributes"))
-        copy_files(PROJECT, output, (REIMPLEMENTATION / "CMakeLists.txt", Path("tools/package_alpha.py")))
+        copy_files(PROJECT, output, (REIMPLEMENTATION / "CMakeLists.txt", REIMPLEMENTATION / "translations/menus.tsv",
+                                     REIMPLEMENTATION / "src/menu_catalog.hpp.in", Path("tools/package_alpha.py")))
         copy_files(PROJECT, output, (
             "reimplementation/cmake/aarch64-linux.cmake",
             *("ports/linux/" + name for name in HANDHELD_PORT),
         ))
         sources = (path.relative_to(PROJECT) for subtree in ("src", "include", "tests")
                    for path in (PROJECT / REIMPLEMENTATION / subtree).rglob("*")
-                   if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".hpp"})
+                   if path.is_file() and path.suffix in {".c", ".cpp", ".h", ".hpp", ".rc"})
         copy_files(PROJECT, output, sources)
     else:
         if args.kind == "h700":
@@ -125,6 +126,7 @@ def main():
             copy_files(args.build_dir, output, HANDHELD_FILES)
         else:
             copy_files(args.build_dir, output, PLAYER_FILES)
+            shutil.copyfile(output / "swiv3d_player.exe", output / "OpenSWIV3D.exe")
             if sdl:
                 copy_files(args.build_dir, output, ("SDL2.dll",))
                 shutil.copyfile(args.sdl_license, output / "SDL2-LICENSE.txt")

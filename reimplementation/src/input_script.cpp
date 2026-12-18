@@ -4,6 +4,7 @@
 #include "profile_file.hpp"
 #include "atomic_file.hpp"
 #include "screen_grab.hpp"
+#include "suspend.hpp"
 #include "menu_render.hpp"
 
 #include <algorithm>
@@ -392,10 +393,8 @@ bool can_restart_mission(const MissionSession& session) {
     return state.phase == MissionPhase::playing && state.finish == FinishKind::none;
 }
 
-MissionFrame restart_mission(MissionSession& session, RenderTiming timing) {
-    if (!can_restart_mission(session)) {
-        throw std::runtime_error("Restart requires an active mission");
-    }
+namespace {
+MissionFrame reload_mission(MissionSession& session, RenderTiming timing) {
     // Reuse the entry inventory and craft, even after a pickup or vehicle change.
     const auto request = session.mission->request();
     auto path = session.game / request.level_file;
@@ -417,6 +416,31 @@ MissionFrame restart_mission(MissionSession& session, RenderTiming timing) {
         return frame;
     } catch (...) {
         std::swap(mission, session.mission);
+        throw;
+    }
+}
+
+}
+
+MissionFrame restart_mission(MissionSession& session, RenderTiming timing) {
+    if (!can_restart_mission(session)) {
+        throw std::runtime_error("Restart requires an active mission");
+    }
+    return reload_mission(session, timing);
+}
+
+MissionFrame ArcadeCheckpoint::restart(MissionSession& session, RenderTiming timing) {
+    StateArchive::require(defeated_ && owner_ == session.mission.get() && !entry_.empty(), "No mission to restart");
+    // Restore the campaign before results accounting, including the original pilot and inventory.
+    auto entry = std::make_unique<Frontend>(session.globals, session.frontend->configuration_file());
+    StateArchive archive(entry_, StateMode::load);
+    entry->checkpoint(archive);
+    archive.finish();
+    std::swap(entry, session.frontend);
+    try {
+        return reload_mission(session, timing);
+    } catch (...) {
+        std::swap(entry, session.frontend);
         throw;
     }
 }
