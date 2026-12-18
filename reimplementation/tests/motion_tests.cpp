@@ -370,6 +370,54 @@ void test_widescreen_edges(const swiv3d::detail::MissionSession& session, const 
             }
         }
     }
+
+    // Compare the guide against the same scene without it, away from the distance label.
+    place(0, 0);
+    target.words[1] |= 0x2000;
+    state.objective_targets = {{target.slot, 0}};
+    state.flight.control = PlayerControl::normal;
+    for (auto resolution : {RenderResolution::original, wide}) {
+        const auto check_guide = [&](bool expect_diamond) {
+            auto view = camera;
+            const auto world = render(view, resolution, RenderOutput::pixels, 100);
+            const auto hud = [&](PresentationOptions options) {
+                auto frame = world;
+                detail::draw_initial_hud(frame, session.globals, session.frontend->state(), state,
+                                         session.mission->resource(103), session.mission->resource(108),
+                                         session.mission->resource(11003), detail::MapMarkers::normal, options);
+                return frame.pixels;
+            };
+            PresentationOptions guide;
+            guide.objective_guide = true;
+            const auto original = hud({});
+            const auto guided = hud(guide);
+            require(original != guided, "Objective distance missing");
+            int changed = 0;
+            const int width = world.size.width, height = world.size.height;
+            for (int row = 0; row < height; ++row) {
+                for (int col = width / 3; col < width * 2 / 3; ++col) {
+                    const int pixel = row * width + col;
+                    if (original[pixel] == guided[pixel]) { continue; }
+                    require(expect_diamond, "Objective guide duplicated a targeting reticle");
+                    require(std::abs(row - height / 2) <= height / 40 &&
+                            std::abs(col - width / 2) <= width / 50, "Objective diamond detached from target");
+                    ++changed;
+                }
+            }
+            require(!expect_diamond || changed > 0, "Missing objective diamond without a reticle");
+        };
+        lock = no_entity;
+        check_guide(false);
+        lock = target.slot;
+        check_guide(false);
+        lock = state.player;
+        check_guide(true);
+        state.rules = RuleSet::arcade;
+        state.arcade.turret.target = target.slot;
+        check_guide(false);
+        state.arcade.turret = {};
+        state.rules = RuleSet::original;
+    }
 }
 
 void test_accessibility_resources(const std::filesystem::path& game, const std::filesystem::path& startup,

@@ -1,14 +1,15 @@
 # Keyboard and controller setup
 
-[OpenSWIV3D](../README.md) · alpha.10 development build
+[OpenSWIV3D](../README.md) · alpha.10 prerelease
 
 ## Keyboard
 
 Create a pilot, choose Keyboard and use the bindings shown in Setup.
 The default keyboard uses the arrow keys to fly and turn, comma and period to
-strafe, and Space to fire the primary weapon. Pause opens the pause panel and
-a fresh key resumes. Escape opens the mission-abort confirmation with No
-selected. Use the window close button or Exit to save.
+strafe, and Space to fire the primary weapon. Press **Esc** to open the
+native pause menu. Press **Esc** again at the top level to resume, or choose
+**Main menu** to leave the mission. **F1** opens the original DOS settings.
+The **Pause** key opens the original pause panel and a fresh key resumes.
 
 Hold keypad minus or plus during play to resize the viewport.
 

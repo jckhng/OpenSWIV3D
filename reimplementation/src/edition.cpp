@@ -236,7 +236,7 @@ std::filesystem::path CampaignFiles::save_directory(const std::filesystem::path&
 
 std::string CampaignFiles::title() const {
     if (id == original_campaign) { return "Original"; }
-    if (id == assault_campaign) { return "Assault (exp.)"; }
+    if (id == assault_campaign) { return "Assault"; }
     return "Custom";
 }
 

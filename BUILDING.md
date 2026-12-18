@@ -343,6 +343,7 @@ stores pilots in `userdata/SWIV.CFG`. The preset enables GLES, 640x480,
 smooth presentation, fullscreen and original draw distance. Edit that settings
 file for SDL host options. `renderer=software` selects CPU rendering.
 SDL2 host builds open Native Options with controller Select/Back or Alt+N.
+Esc opens the native menu at pilot selection, the DOS main menu and during play.
 Up/down selects a row, left/right changes a value, A/Enter activates and B/Escape
 returns. Changes in the menu save immediately. The screen is available during movies, menus
 and missions. Gameplay pauses and menu cues use the effects level.

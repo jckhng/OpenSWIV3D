@@ -2,9 +2,9 @@
 
 Reviewed on 15 November 2026 for OpenSWIV3D 0.1.0-alpha.6.
 
-## Alpha.10 development checks
+## Alpha.10 prerelease checks
 
-The development build supports both single-player campaigns listed in
+The prerelease supports both single-player campaigns listed in
 [Install](INSTALL.md#check-a-game-directory). Headless checks with the
 Windows SDL2 and Win32 players covered replay verification on all 42
 missions across both editions. Controlled checkpoints covered Continue,
@@ -12,8 +12,11 @@ defeat, retry and mission transitions in the eight additional Assault
 missions. Original DOS captures were used to compare First Contact,
 vehicle exchanges, final boss movement, scoring and the results transition.
 
-These checks use staged encounters and shortened waits. A full unassisted
-campaign and clean Windows installation remain separate playtests.
+The Windows SDL2 and Win32 suites passed 22 and 21 tests respectively.
+Injected input covered keyboard and controller navigation in both editions.
+The campaign checks use staged encounters and shortened waits. A full
+unassisted campaign, physical controller and clean Windows installation
+remain separate playtests.
 
 ## Alpha.9 release scope
 

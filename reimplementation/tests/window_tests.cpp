@@ -136,7 +136,15 @@ void test_keys_and_focus() {
     const auto released = window.keys();
     require(std::none_of(released.begin(), released.end(), [](bool down) { return down; }),
             "Focus loss left held keys active");
+    window.escape_action(swiv3d::host::EscapeAction::native_menu);
+    key(WM_KEYDOWN, VK_ESCAPE, 0x01);
+    require(window.poll() && window.take_native_menu_request() && !window.keys()[0x01],
+            "Escape did not open the native menu exclusively");
     window.escape_action(swiv3d::host::EscapeAction::forward);
+    key(WM_KEYDOWN, VK_ESCAPE, 0x01, true);
+    require(window.poll() && !window.take_native_menu_request() && !window.keys()[0x01],
+            "Held Escape dismissed the native menu");
+    key(WM_KEYUP, VK_ESCAPE, 0x01);
     key(WM_KEYDOWN, VK_ESCAPE, 0x01);
     require(window.poll() && window.keys()[0x01], "Cutscene Escape closed the window");
     key(WM_KEYUP, VK_ESCAPE, 0x01);

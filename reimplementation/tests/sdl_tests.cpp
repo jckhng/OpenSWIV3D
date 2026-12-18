@@ -119,6 +119,20 @@ void run() {
     require(window.take_native_menu_request() && !window.keys()[0x01],"Select leaked into game cancellation");
     require(!window.take_native_menu_request(),"Native menu request was retained twice");
     button(SDL_CONTROLLER_BUTTON_BACK,false); window.poll();
+    window.escape_action(EscapeAction::native_menu);
+    key(SDL_SCANCODE_ESCAPE, true);
+    require(window.poll() && window.take_native_menu_request() && !window.keys()[0x01],
+            "Escape reached the DOS abort prompt instead of the native menu");
+    window.escape_action(EscapeAction::forward);
+    SDL_Event repeat{};
+    repeat.type = SDL_KEYDOWN;
+    repeat.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+    repeat.key.repeat = 1;
+    SDL_PushEvent(&repeat);
+    require(window.poll() && !window.take_native_menu_request() && !window.keys()[0x01],
+            "Held Escape dismissed the native menu");
+    key(SDL_SCANCODE_ESCAPE, false);
+    window.poll();
     key(SDL_SCANCODE_ESCAPE,true); window.poll(); window.release_input();
     key(SDL_SCANCODE_ESCAPE,true); window.poll();
     require(!window.keys()[0x01],"Held close key leaked after native menu dismissal");

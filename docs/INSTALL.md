@@ -1,6 +1,6 @@
 # Installation and game files
 
-[OpenSWIV3D](../README.md) · alpha.10 development build
+[OpenSWIV3D](../README.md) · alpha.10 prerelease
 
 ## Play on Windows
 

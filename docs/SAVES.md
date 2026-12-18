@@ -1,6 +1,6 @@
 # Pilots, saves and replays
 
-[OpenSWIV3D](../README.md) · alpha.10 development build
+[OpenSWIV3D](../README.md) · alpha.10 prerelease
 
 ## Pilots and Continue
 

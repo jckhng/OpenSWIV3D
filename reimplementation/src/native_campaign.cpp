@@ -52,7 +52,6 @@ std::vector<std::filesystem::path> recordings(const std::filesystem::path& direc
 void populate_home(SessionActions& actions, const CampaignSource& source, Frontend& frontend,
                    const std::vector<std::filesystem::path>& replays) {
     actions.home = true;
-    actions.switch_campaign = true;
     actions.campaign = source.name;
     actions.vehicles = source.vehicles;
     actions.languages = frontend.languages();

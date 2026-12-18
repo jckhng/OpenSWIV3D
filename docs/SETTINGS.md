@@ -1,9 +1,9 @@
 # Language, graphics and audio
 
-[OpenSWIV3D](../README.md) · alpha.10 development build
+[OpenSWIV3D](../README.md) · alpha.10 prerelease
 
-Press **Alt+N** or **Select/Back** at pilot selection to open the native main
-menu. Choose **Settings**. During play, press **Start** to open the pause menu.
+Press **Esc**, **Alt+N** or **Select/Back** at pilot selection and choose
+**Settings**. During play, press **Esc** or **Start** to open the pause menu.
 
 ## Game language
 

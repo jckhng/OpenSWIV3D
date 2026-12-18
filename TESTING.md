@@ -3,7 +3,7 @@
 On a separate Windows x64 system, extract the ZIP to a path with spaces and
 leave the original game directory in a separate location. Use a fresh Windows
 user profile for the test. Start without installing development tools or a
-Visual C++ redistributable. Compare the ZIP hash with its .sha256 file.
+Visual C++ redistributable. Compare the ZIP hash with its entry in SHA256SUMS.txt.
 
     Get-FileHash -Algorithm SHA256 .\OpenSWIV3D-0.1.0-alpha.10-windows-sdl-x64.zip
 
@@ -109,8 +109,10 @@ the data and loader. Continue with the interactive checks below.
 
 20. Change graphics with a custom selection of Modern assists. Check that
     each toggle persists, and that enabling Classic disables all assists.
-21. At pilot selection, cancel an Arcade switch and then confirm it. Create
-    an Arcade pilot. Check that the original profile and slots are isolated.
+21. On Game mode, cycle left and right through all three modes. Check that
+    the cursor stays on Game mode and no confirmation appears. Open the list
+    and choose Arcade with Enter/A. Check that Continue uses Arcade pilots
+    and that the original profile and slots are isolated.
     Test a chain of five credited destructions and collect a bonus repair.
     Compare the original pickup total before and after.
 22. Drive for at least ten seconds above half health, then reach defeat.
@@ -123,9 +125,13 @@ the data and loader. Continue with the interactive checks below.
 24. Start practice in each available vehicle. Restart and return to the menu.
     Verify that pilots, manual saves and retry files are unchanged. Switch
     editions, check the practice list, then switch back and check Continue.
-25. Cancel and confirm an Arcade mode switch during play. Verify that Cancel
-    preserves the mission and confirmation opens the corresponding pilot list.
-    Open Pilots / DOS menu and use Alt+N at pilot selection to return.
+25. In a mission, cycle Classic and Modern both ways in Gameplay. Verify
+    that the mode list offers only those two modes. In an Arcade mission,
+    check that all three assists work and Back returns to pause. Confirm
+    that only the main menu lets you enter or leave Arcade.
+    Open Pilots / DOS menu and press Esc at pilot selection to return.
+    In a mission hold Esc to open pause, release and press Esc to resume.
+    Check that F1 still opens DOS settings and Esc backs out of them.
 
 26. Import an English-only profile. In the DOS menu select French and reopen
     that pilot. Check that Language still highlights French. Start a native

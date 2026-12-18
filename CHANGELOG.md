@@ -4,9 +4,14 @@
   First Contact handoff, vehicle exchanges, water handling and boosters.
   Restore the final boss's drone attack cycle and scoring.
 - Choose Classic, Modern or Arcade from the Game mode list. Modern adds
-  optional assists and camera-relative controls. Arcade uses separate pilots.
+  optional assists and camera-relative controls. Switch Classic and Modern
+  during play. Choose Arcade at the main menu to load its separate pilots.
+- Keep the cursor on the selected mode or campaign when pilots reload.
+  Hide the gold objective diamond when the targeting reticle takes over.
 - Start a campaign, continue a pilot, practise with a vehicle or switch
   between configured editions from the native menu.
+- Press Esc at pilot selection, the DOS main menu or during play to open
+  the native menu. F1 still opens the original settings during play.
 - Adjust settings during play, including camera controls and inverted look.
   Choose the game language independently of the pilot's saved language.
 

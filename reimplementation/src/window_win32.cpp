@@ -574,8 +574,11 @@ private:
                 return 0;
             }
             self->keys_[scan] = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-            if (word == VK_ESCAPE && self->keys_[scan] && self->escape_action_ == EscapeAction::quit) {
-                DestroyWindow(handle);
+            if (word == VK_ESCAPE && self->keys_[scan]) {
+                if (self->escape_action_ == EscapeAction::quit) { DestroyWindow(handle); }
+                if (self->escape_action_ == EscapeAction::native_menu && (value & (LPARAM{1} << 30)) == 0) {
+                    self->request_options();
+                }
             }
             if (word == VK_MENU) { return DefWindowProcW(handle, message, word, value); }
             return 0;

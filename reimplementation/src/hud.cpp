@@ -305,9 +305,11 @@ private:
 
     static int wrapped(int offset) { return ((offset + 16384) & 32767) - 16384; }
 
+    static constexpr int pickup_lift = 60;
+
     template<class Draw>
-    void world_marker(const EntityState& actor, Draw draw) const {
-        constexpr int lift = 60, projection_bias = 25;
+    void world_marker(const EntityState& actor, int lift, Draw draw) const {
+        constexpr int projection_bias = 25;
         const auto& target = actor.words;
         const auto& view = frame_.view_transform;
         const int dx = wrapped((target[7] >> 8) - view[0]), dy = (target[8] >> 8) + lift - view[1];
@@ -357,7 +359,7 @@ private:
                 if (kind != Behavior::pickup && kind != Behavior::secret_pickup && kind != Behavior::arcade_repair) { continue; }
                 if (actor.words[1] == 0 || actor.words[20] != 0 || (actor.words[1] & 0x2000) ||
                     (guide && actor.slot == guide->target) || distance_squared(actor) > pickup_range * pickup_range) { continue; }
-                world_marker(actor, [&](const AlphaPresenter& surface, int x, int y) {
+                world_marker(actor, pickup_lift, [&](const AlphaPresenter& surface, int x, int y) {
                     for (int i = -3; i <= 3; ++i) {
                         const int row = y - 2 * std::abs(i);
                         for (int j = -2; j <= 2; ++j) {
@@ -378,9 +380,16 @@ private:
             text("Goal " + std::to_string(tiles) + (tiles == 1 ? " tile" : " tiles"), 5, y, Align::left, 130);
         }
         if (squared > objective_range * objective_range) { return; }
-        world_marker(goal, [&](const AlphaPresenter& surface, int x, int y) {
-            for (int i = -5; i <= 5; ++i) {
-                const int delta = 2 * (5 - std::abs(i));
+
+        // Each original marker stores x, y and a frame index (-1 when absent).
+        const auto& markers = frame_.target_markers;
+        const int sight = state_.arcade.turret.target != no_entity ? state_.arcade.turret.target : player[22];
+        if (markers[5] >= 0 || (markers[2] >= 0 && sight == goal.slot)) { return; }
+
+        world_marker(goal, 0, [&](const AlphaPresenter& surface, int x, int y) {
+            constexpr int radius = 3;
+            for (int i = -radius; i <= radius; ++i) {
+                const int delta = 2 * (radius - std::abs(i));
                 for (int j = -2; j <= 2; ++j) {
                     const auto colour = std::abs(j) == 2 ? shadow : yellow;
                     surface.put(x + i, y + delta + j, colour);
@@ -435,7 +444,7 @@ private:
         }
 
         constexpr int beacon_tiles = 12;
-        if (guide.tiles <= beacon_tiles) { world_marker(*entities_.at(guide.target), cross); }
+        if (guide.tiles <= beacon_tiles) { world_marker(*entities_.at(guide.target), pickup_lift, cross); }
     }
 
     void minimap(int ground_aim) {

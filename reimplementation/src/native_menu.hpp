@@ -23,7 +23,6 @@ constexpr std::size_t checkpoint_slot = suspend_slot_count;
 struct SessionActions {
     bool suspend = false, restart = false;
     std::array<bool, suspend_slot_count + 1> occupied{};
-    bool switch_campaign = false;
     bool home = false, practice = false;
     std::string campaign;
     std::string alternate;
@@ -34,6 +33,7 @@ struct SessionActions {
 class NativeMenu {
 public:
     void open(SessionActions actions = {});
+    void refresh_home(SessionActions actions);
     void show_map(TacticalMap map);
     void show_slots(NativeMenuChange initial = NativeMenuChange::none);
     unsigned choice() const { return choice_; }
@@ -93,13 +93,14 @@ private:
     NativeMenuChange confirm(NativeMenuChange action);
     void select_slot(std::size_t slot);
     NativeMenuChange pending_ = NativeMenuChange::none;
-    GameplayMode pending_mode_ = GameplayMode::classic;
     std::vector<std::pair<Page, std::size_t>> parents_;
     std::size_t slot_ = 0;
     bool preview_requested_ = false;
     std::string caption_;
     MissionFrame preview_;
-    std::size_t count() const;
+    std::size_t mode_count() const;
+    bool show_mode(GameplayMode mode) const;
+    std::size_t count(GameplayMode mode) const;
     bool adjust_accessibility(int direction, NativeOptions& options);
     bool adjust_controller(int direction, NativeOptions& options);
     SessionActions actions_;

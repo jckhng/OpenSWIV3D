@@ -27,7 +27,7 @@ The three display paths share aspect fitting in `src/native_options.hpp`.
 settings and suspend files. `src/suspend.cpp` restores game state and preserves
 the active host asset pack when resuming through the menu.
 `src/native_menu.cpp` owns the shared pause, options and slot screens.
-Both hosts route Select/Back and Alt+N to these screens. The controller adapter
+Both hosts route Esc, Select/Back and Alt+N to these screens. The controller adapter
 in pad_input.cpp maps device buttons to gameplay bindings and menu input.
 Save previews render an isolated restored mission without modifying the active one. The player suspends game clocks,
 pauses queued audio and filters held device buttons through release on return.
@@ -115,11 +115,11 @@ The archives include license notices and corresponding decoder source.
 Review staged files and Git history for imported resources, personal paths
 and local configuration before pushing the repository.
 
-For alpha.8, prepare tag `v0.1.0-alpha.8` and a GitHub prerelease titled
-`OpenSWIV3D 0.1.0-alpha.8`, using CHANGELOG.md as the release description.
-Attach the two ZIPs, SHA256SUMS.txt and release-index.json from the reviewed commit. Check their
+For alpha.10, tag the reviewed commit `v0.1.0-alpha.10` and prepare the
+GitHub prerelease `OpenSWIV3D 0.1.0-alpha.10`. Include the source, Windows
+SDL2 and Windows Win32 ZIPs, SHA256SUMS.txt and release-index.json. Check their
 hashes against the prepared release before publication. GitHub-generated
 source archives come from the committed tree. Keep the H700 diagnostic
 kit separate while physical testing is pending.
 
-Public testing should retain the open checks listed in CHANGELOG.md.
+Include the [known limitations](GAMEPLAY.md#alpha-limitations) in the release notes.

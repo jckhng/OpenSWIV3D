@@ -1,13 +1,13 @@
 # OpenSWIV3D
 
 OpenSWIV3D is an unofficial native reimplementation of SWIV 3D for DOS.
-You need your own game files. The alpha.10 development build supports the
+You need your own game files. The alpha.10 prerelease supports the
 17-mission original and the 25-mission **SWIV 3D Assault** campaign.
 See [tested editions](docs/INSTALL.md#check-a-game-directory) for the campaign IDs.
 
-**[Download alpha.9 for Windows](https://github.com/jckhng/OpenSWIV3D/releases/tag/v0.1.0-alpha.9)** · [alpha.9 instructions](https://github.com/jckhng/OpenSWIV3D/blob/v0.1.0-alpha.9/README.md) · [Build from source](BUILDING.md)
+**[Download alpha.10 for Windows](https://github.com/jckhng/OpenSWIV3D/releases/tag/v0.1.0-alpha.10)** · [Build from source](BUILDING.md)
 
-## Gameplay preview · alpha.10 in development
+## Gameplay preview · alpha.10
 
 [![Helicopter combat, buggy targeting and the Assault Land Speeder][poster]][clip]
 
@@ -18,21 +18,24 @@ See [tested editions](docs/INSTALL.md#check-a-game-directory) for the campaign I
 
 ## Play on Windows
 
-1. Extract the entire Windows ZIP to a writable folder. Back up existing pilots and settings.
+1. Back up existing pilots and settings. Extract the entire `OpenSWIV3D-0.1.0-alpha.10-windows-sdl-x64.zip`
+   package to a writable folder.
 2. Drag the folder containing `GLOBAL.BD` and `DEMO.SLV` onto `Play.cmd`.
    For an Assault disc, drag the folder containing both `GAMEDATA` and `ANIMS`.
 3. Create a pilot and choose **Keyboard**. Use the arrow keys to fly and turn,
    comma and period to strafe, and Space to fire.
 
-If the SDL2 build cannot open a window, try `Play-Software.cmd`.
+If OpenGL is unavailable, try `Play-Software.cmd`. The separate
+`OpenSWIV3D-0.1.0-alpha.10-windows-x64.zip` package uses Win32 software rendering.
 See [installation and CD music](docs/INSTALL.md) for the file checklist and launch options.
 
-## Try alpha.10 from source
+## Game modes and settings
 
 Classic gameplay, original graphics and original timing are the defaults.
-Press **Alt+N** or **Select/Back** at pilot selection to open the native menu.
+Press **Esc** or **Select/Back** at pilot selection to open the native menu.
 Try **Practice** to drive or fly without affecting your campaign.
-During a mission, press **Start** or **Alt+N** to change settings.
+During a mission, press **Esc**, **Start** or **Alt+N** to pause and change
+settings. **F1** opens the original DOS settings.
 
 - **Modern** keeps the original combat rules and adds camera-relative steering
   and optional guides for objectives, pickups and repairs.

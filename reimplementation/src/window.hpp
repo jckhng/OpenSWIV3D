@@ -22,7 +22,7 @@ inline void expand_pixels(const MissionFrame& frame, std::vector<std::uint32_t>&
     }
 }
 
-enum class EscapeAction { quit, forward };
+enum class EscapeAction { quit, forward, native_menu };
 enum class SessionAction { none, suspend, resume };
 
 class Window {

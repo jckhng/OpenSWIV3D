@@ -1,11 +1,11 @@
 # Menus and gameplay
 
-[OpenSWIV3D](../README.md) · alpha.10 development build
+[OpenSWIV3D](../README.md) · alpha.10 prerelease
 
 ## Native host options
 
 Classic starts with the original menus. Modern and Arcade start at the
-native main menu. Press **Alt+N** or **Select/Back** at the original pilot
+native main menu. Press **Esc**, **Alt+N** or **Select/Back** at the original pilot
 selection or main menu to open it. Choose **Pilots / DOS menu** to return.
 
 - **New campaign** opens name entry with Keyboard controls. Twin stick
@@ -21,11 +21,11 @@ See [installation](INSTALL.md#use-both-campaigns) to configure both editions.
 
 ## Pause and change settings
 
-During a mission press **Start**, **Select/Back** or **Alt+N** to pause.
+During a mission press **Esc**, **Start**, **Select/Back** or **Alt+N** to pause.
 Choose Controls, Graphics, Audio, Gameplay or Accessibility directly. From
 the main menu these pages are under **Settings**. Use arrows or the D-pad
 to navigate, left/right to adjust, Enter/A to select and Esc/B to go back.
-Settings apply and save immediately. Choose Resume or press Alt+N to play.
+Settings apply and save immediately. Press Esc at the pause menu to resume.
 The main menu runs the installation's demo in the background. Set
 **Accessibility > Camera motion** to zero to freeze it. The pause menu
 shows a still frame. Navigation sounds follow the master and effects levels.
@@ -34,7 +34,10 @@ See [language, graphics and audio](SETTINGS.md) and [vehicle controls](CONTROLS.
 
 ## Game modes
 
-Choose **Game mode** on the main menu or **Gameplay > Mode** during play.
+On the main menu, highlight **Game mode** and press left or right to
+cycle through all three modes immediately. Enter/A opens the list instead.
+Use the arrows or D-pad to highlight a mode, then press Enter/A to apply
+it or Esc/B to go back. Arcade loads its own pilots automatically.
 
 | Mode | Rules and assists | Pilots and saves |
 | --- | --- | --- |
@@ -42,15 +45,17 @@ Choose **Game mode** on the main menu or **Gameplay > Mode** during play.
 | Modern | Original combat rules, camera-relative ground steering and three optional HUD assists | Shared with Classic |
 | Arcade | Modern controls and HUD, camera-assisted targeting, destruction bonuses, ground armour and recovery saves | Separate for each edition |
 
-Switch between Classic and Modern during play. Enabling an assist in Classic
-selects Modern. Switching into or out of Arcade asks for confirmation,
-ends the active mission and reloads the pilot list. Save first to resume
-later. You may need to create a separate Arcade pilot.
+During play, **Gameplay > Game mode** switches immediately between Classic
+and Modern. Enabling an assist in Classic selects Modern. Arcade uses
+separate pilots, so enter or leave it from the main menu. During an Arcade
+mission, **Gameplay** still lets you adjust all three HUD assists.
+Save before returning to the main menu if you want to resume later.
 
 ### HUD assists
 
 **Objective guide** adds the distance in map tiles to the target selected by
-the original compass. A gold diamond marks that target within 20 tiles.
+the original compass. Within 20 tiles, a small gold diamond marks the
+target until the targeting reticle appears on it.
 **Pickup markers** put white chevrons over nearby available items within 10
 tiles. Toggle each assist independently. Critical repair information takes
 priority over the objective distance.
@@ -101,7 +106,7 @@ Modern cannot load Arcade snapshots, and vice versa.
 
 ## Tactical map
 
-Open **Tactical map** from the mission pause screen with Select/Back or Alt+N.
+Open **Tactical map** from the pause menu with Esc, Select/Back or Alt+N.
 The map centres on your vehicle, with north up and a white heading line.
 Left/right or A cycles 1x, 2x and 4x zoom. Up/down switches between discovered
 and all available vehicle stations. A cyan H marks a helicopter and a yellow

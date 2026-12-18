@@ -321,8 +321,12 @@ public:
                 if (key) {
                     inputs_.push(InputSource::keyboard, key, down);
                 }
-                if (key == 0x01 && down && escape_ == EscapeAction::quit) {
-                    open_ = false;
+                if (key == 0x01 && down) {
+                    if (escape_ == EscapeAction::quit) { open_ = false; }
+                    if (escape_ == EscapeAction::native_menu && !event.key.repeat) {
+                        native_menu_requested_ = true;
+                        release_input();
+                    }
                 }
                 break;
             }

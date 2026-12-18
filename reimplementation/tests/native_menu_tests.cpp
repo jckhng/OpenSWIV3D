@@ -89,9 +89,9 @@ void test_navigation() {
     const auto down = [&](int rows) {
         for (int i = 0; i < rows; ++i) { press(0xd0); }
     };
-    constexpr unsigned accept = 0x1c, cancel = 0x01, up = 0xc8, right = 0xcd;
+    constexpr unsigned accept = 0x1c, cancel = 0x01, up = 0xc8, left = 0xcb, right = 0xcd;
     SessionActions home;
-    home.home = home.switch_campaign = true;
+    home.home = true;
     home.pilots = {{"Pilot", "Mission 3", 6}};
     home.vehicles = {{"Buggy", "Terran 3", 2}, {"Ski", "Arctic 1", 5}};
     home.recordings = {{"last", "Practice", 8}};
@@ -125,11 +125,87 @@ void test_navigation() {
     require(press(accept) == Change::settings && options.gameplay == GameplayMode::classic,
             "The game mode list did not start on Modern");
     require(press(right) == Change::settings && options.gameplay == GameplayMode::modern, "Live mode switch failed");
-    press(right);
+    KeyboardState held{};
+    held[right] = true;
+    require(menu.update(held, options) == Change::switch_campaign && options.gameplay == GameplayMode::arcade,
+            "Right from Modern should switch straight to Arcade");
+    auto arcade = home;
+    arcade.pilots = {{"Arcade pilot", "Mission 1", 2}};
+    menu.refresh_home(arcade);
+    require(menu.update(held, options) == Change::none && options.gameplay == GameplayMode::arcade,
+            "Held direction skipped a mode after loading pilots");
+    menu.update({}, options);
+    require(press(right) == Change::switch_campaign && options.gameplay == GameplayMode::classic,
+            "Right from Arcade should wrap to Classic");
+    menu.refresh_home(home);
+    require(press(left) == Change::switch_campaign && options.gameplay == GameplayMode::arcade,
+            "Left from Classic should wrap to Arcade");
+    menu.refresh_home(arcade);
+    require(press(left) == Change::switch_campaign && options.gameplay == GameplayMode::modern,
+            "Left from Arcade should switch straight to Modern");
+    menu.refresh_home(home);
+    require(press(left) == Change::settings && options.gameplay == GameplayMode::classic,
+            "Left from Modern should return to Classic");
     press(accept);
-    require(options.gameplay == GameplayMode::modern, "Arcade opt-in was not cancelled by default");
+    press(left);
+    require(options.gameplay == GameplayMode::classic && press(accept) == Change::switch_campaign &&
+                options.gameplay == GameplayMode::arcade, "Mode list did not wrap left or needed extra confirmation");
+    menu.refresh_home(arcade);
+    press(up);
+    press(up);
+    press(up);
+    press(accept);
+    require(press(accept) == Change::continue_campaign && menu.choice() == 2, "Continue retained shared pilots");
+    press(cancel);
+    down(3);
+    press(accept);
+    press(right);
+    require(press(accept) == Change::switch_campaign && options.gameplay == GameplayMode::classic,
+            "Mode list did not wrap right or needed extra confirmation");
+    menu.refresh_home(home);
     down(1);
     require(press(accept) == Change::none, "Offered an absent campaign");
+    down(2);
+    press(accept);
+    down(3);
+    press(accept);
+    require(press(left) == Change::switch_campaign && options.gameplay == GameplayMode::arcade,
+            "Gameplay settings prompted at home");
+    menu.refresh_home(arcade);
+    require(press(right) == Change::switch_campaign && options.gameplay == GameplayMode::classic,
+            "Pilot reload lost the nested Mode row");
+    menu.refresh_home(home);
+    press(cancel);
+    press(cancel);
+    press(up);
+    require(press(accept) == Change::pilots, "Pilot reload lost the Settings parent");
+    // A direction and a button can arrive in the same poll.
+    menu.open(home);
+    KeyboardState chord{};
+    chord[0xd0] = chord[accept] = true;
+    require(menu.update(chord, options) == Change::none, "A direction also started a campaign");
+    menu.update({}, options);
+    require(press(accept) == Change::new_campaign, "Combined input lost navigation");
+    menu.open(home);
+    press(up);
+    press(accept);
+    chord = {};
+    chord[up] = chord[accept] = true;
+    require(menu.update(chord, options) == Change::none, "Combined input confirmed Quit");
+    menu.update({}, options);
+    require(press(accept) == Change::quit, "Quit confirmation lost its selection");
+    home.occupied[0] = true;
+    menu.open(home);
+    press(accept);
+    down(1);
+    press(accept);
+    down(1);
+    require(press(accept) == Change::resume, "Home slot list offered a disabled save action");
+    down(1);
+    press(accept);
+    press(up);
+    require(press(accept) == Change::continue_campaign && menu.choice() == 6,
+            "Back from load slots did not restore Continue");
     home.languages = {{0, "English"}, {3, "Other"}};
     menu.open(home);
     down(6);
@@ -214,6 +290,9 @@ void run() {
     test_map();
     test_navigation();
     using namespace swiv3d;
+    detail::CampaignFiles assault;
+    assault.id = "7aa41bb8077f5626";
+    require(assault.title() == "Assault", "Unexpected Assault campaign label");
     using namespace swiv3d::host;
     NativeMenu menu;
     NativeOptions options;
@@ -224,31 +303,33 @@ void run() {
         menu.update({}, options);
         return result;
     };
-    SessionActions frontend;
-    frontend.switch_campaign = true;
-    menu.open(frontend);
-    press(0xd0);
-    press(0x1c);
-    press(0xcb);
-    press(0x1c);
-    require(options.gameplay == GameplayMode::classic, "Cancel switched pilots");
-    press(0xcb);
-    press(0xc8);
-    require(press(0x1c) == NativeMenuChange::switch_campaign && options.gameplay == GameplayMode::arcade,
-            "Arcade switch did not require confirmation");
-    menu.open(frontend);
-    press(0xd0);
-    press(0x1c);
-    press(0x1c);
-    press(0xc8);
-    press(0x1c);
-    press(0x1c);
-    require(options.gameplay == GameplayMode::arcade, "Cancelling the mode list confirmation switched pilots");
-    press(0x1c);
-    press(0xc8);
-    require(press(0x1c) == NativeMenuChange::switch_campaign && options.gameplay == GameplayMode::modern,
-            "Could not choose Modern directly from Arcade");
+    constexpr unsigned left = 0xcb, right = 0xcd, down = 0xd0, up = 0xc8, accept = 0x1c, cancel = 0x01;
+    const auto open_gameplay = [&] {
+        menu.open({true, true});
+        for (int row = 0; row < 7; ++row) { press(down); }
+        press(accept);
+    };
+    open_gameplay();
+    require(press(left) == NativeMenuChange::settings && options.gameplay == GameplayMode::modern,
+            "Pause mode did not wrap from Classic to Modern");
+    require(press(right) == NativeMenuChange::settings && options.gameplay == GameplayMode::classic,
+            "Pause mode tried to switch pilots");
+    press(accept);
+    press(left);
+    require(press(accept) == NativeMenuChange::settings && options.gameplay == GameplayMode::modern,
+            "Paused mode list did not wrap between shared pilots");
+    press(accept);
+    press(down);
+    press(accept);
+    require(press(right) == NativeMenuChange::settings && options.gameplay == GameplayMode::classic,
+            "Paused mode list offered Arcade instead of Back");
     set_gameplay(options, GameplayMode::arcade);
+    open_gameplay();
+    require(press(accept) == NativeMenuChange::settings && !options.presentation.repair_guide &&
+                options.gameplay == GameplayMode::arcade, "Arcade pause should start on the first assist");
+    press(up);
+    press(accept);
+    require(press(cancel) == NativeMenuChange::closed, "Arcade Back did not return to pause");
     menu.open({false, false, {false, false, false, true}});
     menu.show_slots();
     press(0xcb);
@@ -258,16 +339,6 @@ void run() {
     press(0xd0);
     require(press(0x1c) == NativeMenuChange::resume, "Retry slot unavailable");
     set_gameplay(options, GameplayMode::classic);
-    menu.open({true, true});
-    for (int row = 0; row < 7; ++row) { press(0xd0); }
-    press(0x1c);
-    press(0xcb);
-    require(options.gameplay == GameplayMode::classic, "Changed simulation during a mission");
-    press(0x1c);
-    press(0xd0);
-    press(0xd0);
-    require(press(0x1c) == NativeMenuChange::none && options.gameplay == GameplayMode::classic,
-            "The mode list allowed an Arcade switch during a mission");
     menu.open();
     options.audio.music = 35;
     options.presentation.flashes = 75;
@@ -438,6 +509,8 @@ void run() {
     for (unsigned row = 0; row < 7; ++row) {
         press(0xd0);
     }
+    require(press(0xcd) == NativeMenuChange::none && options.controller.invert_right_y,
+            "Right reset controls without selecting Reset");
     press(0x1c);
     require(options.controller.left_deadzone == 7849 && !options.controller.invert_y && !options.controller.invert_right_y &&
                 options.controller.layout == StickLayout::twin &&
@@ -517,6 +590,8 @@ void run() {
     press(0xcb);
     require(options.presentation.flashes == 75, "Flash control failed");
     press(0xd0);
+    require(press(0xcb) == NativeMenuChange::none && options.presentation.text_scale == 150,
+            "Left reset accessibility without confirmation");
     press(0x1c);
     require(original_presentation(options.presentation), "Accessibility reset failed");
     press(0x01);
